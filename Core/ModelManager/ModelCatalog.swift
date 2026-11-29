@@ -534,6 +534,17 @@ enum ModelCatalog {
               notes: "Previous-generation GGUF 8B.",
               quant: "Q4_K_M", format: .gguf, lanes: [.air16]),
 
+        // Prism PQ2_0 routes to the managed Prism llama.cpp runtime by file type.
+        // 32K context: llama-server allocates the full KV window at launch, and
+        // the RAM fit alone picked ~59K (4.1 GB of KV) beside 7.5 GB of weights
+        // on a 16 GB Mac, where the agent loop only uses 16K anyway.
+        catalogEntry(id: "ternary-bonsai-2.5-27b-pq2-mtp", repo: "prism-ml/Ternary-Bonsai-2.5-27B-GGUF",
+              name: "Ternary Bonsai 2.5 27B", family: "Bonsai 2.5", params: "27B",
+              bytes: 7_492_338_944, ctx: 32_768, min: 16, rec: 16,
+              notes: "PrismML's ternary agent coder (75.6% SWE-bench Verified) in 7.5 GB. "
+                + "Runs on the bundled Prism llama.cpp runtime with Metal MTP drafting: ~15 tok/s on a base M4.",
+              quant: "PQ2_0-mtp", format: .gguf, kind: .coding, lanes: [.air16, .pro24, .pro36]),
+
         // The native ternary checkpoint needs its own installed Swift engine.
         catalogEntry(id: ManagedMLXEngine.bonsaiModelID, repo: "prism-ml/Ternary-Bonsai-2-27B-mlx-2bit",
               name: "Bonsai 2 27B — MLXFast experiment", family: "Bonsai", params: "27B",

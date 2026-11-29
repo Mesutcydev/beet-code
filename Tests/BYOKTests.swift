@@ -3,6 +3,17 @@ import XCTest
 
 final class RemoteLLMClientTests: XCTestCase {
 
+    /// llama-server renders tool `parameters` verbatim at the top of the
+    /// prompt; unsorted dictionary keys broke the prompt cache every turn.
+    func testRequestEncoderEmitsToolSchemasWithStableKeyOrder() throws {
+        let spec = NativeToolSpec(
+            name: "status", description: "d",
+            schemaText: #"{"type":"object","properties":{},"additionalProperties":false}"#)
+        let json = String(decoding: try RemoteLLMClient.requestEncoder().encode(
+            NativeToolBridge.openAITools(from: [spec])), as: UTF8.self)
+        XCTAssertTrue(json.contains(#""parameters":{"additionalProperties":false,"properties":{},"type":"object"}"#), json)
+    }
+
     func testSSEParsingAcrossChunkBoundaries() async throws {
         // Two SSE events split at awkward byte boundaries.
         let raw = "data: {\"choices\":[{\"delta\":{\"content\":\"Hel\"}}]}\n\n"

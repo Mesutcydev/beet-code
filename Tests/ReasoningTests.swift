@@ -83,6 +83,14 @@ final class ReasoningTests: XCTestCase {
         ])
     }
 
+    /// Exact Bonsai 2.5 output: whitespace-only lines inside the fence must
+    /// not cost the following code its indentation.
+    func testMarkdownDocumentParserKeepsCodeIndentation() {
+        let code = "def f(xs):\n    \"\"\"\n    Doc.\n    \n    \"\"\"\n    if not xs:\n        return []\n    \n    return xs"
+        let blocks = MarkdownDocumentParser.blocks(from: "```python\n\(code)\n```")
+        XCTAssertEqual(blocks.map(\.content), [.code(language: "python", text: code)])
+    }
+
     func testMarkdownDocumentParserPreservesTables() {
         let blocks = MarkdownDocumentParser.blocks(from: """
         | Model | Result | Speed |

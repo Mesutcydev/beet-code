@@ -34,6 +34,18 @@ enum RemoteLLMError: Error, LocalizedError, Equatable {
 /// Pure Foundation: URLSession + manual SSE parsing.
 enum RemoteLLMClient {
 
+    /// Sorted keys keep every request byte-stable. Tool schemas are Swift
+    /// dictionaries whose key order differs per instance, and llama-server
+    /// renders `parameters` verbatim at the very top of the prompt, so the
+    /// unsorted order threw away the whole prompt cache on every turn
+    /// (Bonsai 2.5 on a base M4: ~105 s of re-prefill for 6K tokens, 2 s
+    /// once sorted). Remote providers' prefix caches gain the same stability.
+    static func requestEncoder() -> JSONEncoder {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .sortedKeys
+        return encoder
+    }
+
     // MARK: Wire types (OpenAI)
 
     /// An OpenAI-compatible chat message. `content` stays a plain string
@@ -832,7 +844,7 @@ enum RemoteLLMClient {
                     request.setValue("Vamp Assistant", forHTTPHeaderField: "HTTP-Referer")
                     request.setValue("Vamp Assistant", forHTTPHeaderField: "X-Title")
                 }
-                request.httpBody = try JSONEncoder().encode(body)
+                request.httpBody = try RemoteLLMClient.requestEncoder().encode(body)
                 return request
             }, continuation: continuation, onUsage: onUsage)
         }
@@ -880,7 +892,7 @@ enum RemoteLLMClient {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
                 request.timeoutInterval = 120
-                request.httpBody = try JSONEncoder().encode(body)
+                request.httpBody = try RemoteLLMClient.requestEncoder().encode(body)
                 return request
             }, continuation: continuation, onUsage: onUsage)
         }
@@ -926,7 +938,7 @@ enum RemoteLLMClient {
                 }
                 request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
                 request.timeoutInterval = 120
-                request.httpBody = try JSONEncoder().encode(body)
+                request.httpBody = try RemoteLLMClient.requestEncoder().encode(body)
                 return request
             }, continuation: continuation, onUsage: onUsage)
         }
@@ -971,7 +983,7 @@ enum RemoteLLMClient {
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
                 request.timeoutInterval = 120
-                request.httpBody = try JSONEncoder().encode(body)
+                request.httpBody = try RemoteLLMClient.requestEncoder().encode(body)
                 return request
             }, continuation: continuation, onUsage: onUsage)
         }
@@ -1040,7 +1052,7 @@ enum RemoteLLMClient {
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             r.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             r.timeoutInterval = 30
-            r.httpBody = try JSONEncoder().encode(GeminiRequest(
+            r.httpBody = try RemoteLLMClient.requestEncoder().encode(GeminiRequest(
                 contents: [.init(role: "user", parts: [.init(text: "ping")])],
                 generationConfig: .init(maxOutputTokens: 4)))
             request = r
@@ -1058,7 +1070,7 @@ enum RemoteLLMClient {
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             r.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             r.timeoutInterval = 30
-            r.httpBody = try JSONEncoder().encode(AnthropicRequest(
+            r.httpBody = try RemoteLLMClient.requestEncoder().encode(AnthropicRequest(
                 model: endpoint.model,
                 max_tokens: 4,
                 messages: [.init(role: "user", content: "ping")],
@@ -1075,7 +1087,7 @@ enum RemoteLLMClient {
             r.setValue("application/json", forHTTPHeaderField: "Content-Type")
             r.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             r.timeoutInterval = 30
-            r.httpBody = try JSONEncoder().encode(ResponsesRequest(
+            r.httpBody = try RemoteLLMClient.requestEncoder().encode(ResponsesRequest(
                 model: endpoint.model,
                 input: [.init(role: "user", content: "ping")],
                 max_output_tokens: 4,
@@ -1093,7 +1105,7 @@ enum RemoteLLMClient {
             r.setValue(userAgent, forHTTPHeaderField: "User-Agent")
             r.timeoutInterval = 30
             let reasoningCap = usesMaxCompletionTokens(endpoint.model)
-            r.httpBody = try JSONEncoder().encode(OpenAIRequest(
+            r.httpBody = try RemoteLLMClient.requestEncoder().encode(OpenAIRequest(
                 model: endpoint.model,
                 messages: [.init(role: "user", content: "ping")],
                 max_tokens: reasoningCap ? nil : 4,
@@ -1139,7 +1151,7 @@ enum RemoteLLMClient {
             let body = GeminiRequest(
                 contents: [.init(role: "user", parts: [.init(text: "ping")])],
                 generationConfig: .init(maxOutputTokens: 4))
-            bodyData = try JSONEncoder().encode(body)
+            bodyData = try RemoteLLMClient.requestEncoder().encode(body)
             r.httpBody = bodyData
             request = r
         case .anthropic:
@@ -1158,7 +1170,7 @@ enum RemoteLLMClient {
                 max_tokens: 4,
                 messages: [.init(role: "user", content: "ping")],
                 stream: false)
-            bodyData = try JSONEncoder().encode(body)
+            bodyData = try RemoteLLMClient.requestEncoder().encode(body)
             r.httpBody = bodyData
             request = r
         default:
@@ -1183,7 +1195,7 @@ enum RemoteLLMClient {
                 messages: [.init(role: "user", content: "ping")],
                 max_tokens: 4,
                 stream: false)
-            bodyData = try JSONEncoder().encode(body)
+            bodyData = try RemoteLLMClient.requestEncoder().encode(body)
             r.httpBody = bodyData
             request = r
         }
@@ -1952,7 +1964,7 @@ enum RemoteLLMClient {
                    let name = functionCall.name, !name.isEmpty {
                     let arguments: String
                     if let args = functionCall.args,
-                       let encoded = try? JSONEncoder().encode(args) {
+                       let encoded = try? RemoteLLMClient.requestEncoder().encode(args) {
                         arguments = String(decoding: encoded, as: UTF8.self)
                     } else {
                         arguments = "{}"

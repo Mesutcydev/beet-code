@@ -116,6 +116,12 @@ final class AppPreferencesStore: @unchecked Sendable {
     private var cached: AppPreferences?
 
     private var fileURL: URL {
+        // A test host gets its own file: EndToEndTests resets lastModelID and
+        // friends, which used to wipe the developer's saved selection.
+        if ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] != nil {
+            return FileManager.default.temporaryDirectory.appendingPathComponent(
+                "BeetCodeTests-preferences-\(ProcessInfo.processInfo.processIdentifier).json")
+        }
         let dir = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("BeetCode", isDirectory: true)
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)

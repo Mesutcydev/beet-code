@@ -344,6 +344,22 @@ final class ModelDownloadManager: ObservableObject {
         }
     }
 
+    /// Multi-quant GGUF repos ship every quant (Bonsai 2.5's is ~45 GB), so a
+    /// GGUF download keeps only the .gguf naming the catalog quant, plus the
+    /// non-GGUF files. Optional vision projectors are left out too: a 0.6 GB
+    /// mmproj would push Bonsai 2.5 to the 95% budget line on a 16 GB Mac.
+    /// A repo where no file names the quant downloads whole.
+    nonisolated static func selectFiles(_ files: [HubFile], for model: CatalogModel) -> [HubFile] {
+        guard model.format == .gguf else { return files }
+        let quant = model.quantization.lowercased()
+        let isGGUF = { (file: HubFile) in file.path.lowercased().hasSuffix(".gguf") }
+        let wanted = files.filter {
+            isGGUF($0) && $0.path.lowercased().contains(quant) && !$0.path.lowercased().contains("mmproj")
+        }
+        guard !wanted.isEmpty else { return files }
+        return files.filter { !isGGUF($0) } + wanted
+    }
+
     private func run(model: CatalogModel, into directory: URL, hub: any HubServing) async {
         let modelID = model.id
         do {
@@ -355,7 +371,7 @@ final class ModelDownloadManager: ObservableObject {
                             sha256: $0.sha256.isEmpty ? nil : $0.sha256)
                 }
             } else {
-                files = try await hub.listModelFiles(repo: model.repo)
+                files = Self.selectFiles(try await hub.listModelFiles(repo: model.repo), for: model)
             }
             guard !files.isEmpty else {
                 throw HFHubClient.HubError.repoNotFound(model.repo)

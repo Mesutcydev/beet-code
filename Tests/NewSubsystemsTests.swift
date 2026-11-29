@@ -1058,6 +1058,21 @@ final class GGUFMetadataTests: XCTestCase {
         XCTAssertEqual(metadata?.modelName, "Test Model")
     }
 
+    /// Bonsai 2.5 writes general.file_type after 10.5 MiB of tokenizer
+    /// arrays; a 4 MB read window missed it and mis-routed the model.
+    func testReadFindsFileTypeBehindLargeTokenizerArrays() throws {
+        let data = header([
+            ("general.architecture", .string("qwen35")),
+            ("tokenizer.ggml.merges", .float32Array(1_500_000)),  // ~6 MB
+            ("general.file_type", .uint32(141)),
+        ])
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("late-file-type-\(UUID().uuidString).gguf")
+        try data.write(to: url)
+        defer { try? FileManager.default.removeItem(at: url) }
+        XCTAssertEqual(GGUFMetadata.read(from: url)?.fileType, 141)
+    }
+
     func testParsesPackedFileTypeIndependentlyOfName() {
         let data = header([
             ("general.architecture", .string("qwen35")),
@@ -1123,5 +1138,41 @@ final class GGUFMetadataTests: XCTestCase {
         let partial = GGUFMetadata.parse(Data(cutAfterArchitecture))
         XCTAssertEqual(partial?.architecture, "qwen3")
         XCTAssertNil(partial?.contextLength)
+    }
+}
+
+final class PrismRuntimeTests: XCTestCase {
+
+    /// Bonsai 2.5 PQ2_0 drafts with PrismML's Metal MTP preset (stacking the
+    /// explicit ngram preference), sizes KV for hybrid attention, and
+    /// downloads only its catalog quant.
+    func testTernaryBonsaiUsesPrismMTPHybridKVAndOneQuant() {
+        typealias Planner = GGUFEngine.Planner
+        // Bonsai's real header: 65 blocks (64 + MTP), full attention every 4th layer.
+        let bonsai = GGUFMetadata(architecture: "qwen35", blockCount: 65, embeddingLength: 5120,
+                                  attentionHeadCount: 24, attentionHeadCountKV: 4, mtpPredictLayers: 1,
+                                  fileType: Planner.prismPQ2FileType, attentionKeyLength: 256,
+                                  attentionValueLength: 256, fullAttentionInterval: 4)
+        XCTAssertEqual(Planner.kvBytesPerToken(metadata: bonsai), 17 * 4 * 512 * 2)
+        XCTAssertEqual(Planner.fallbackSpeculation(
+            metadata: bonsai, experimentalNGramEnabled: false, isAppleSilicon: true), .prismMTP(withNGram: false))
+        XCTAssertEqual(Planner.fallbackSpeculation(
+            metadata: bonsai, experimentalNGramEnabled: true, isAppleSilicon: true), .prismMTP(withNGram: true))
+        var ptq1 = bonsai
+        ptq1.fileType = 142
+        XCTAssertEqual(Planner.fallbackSpeculation(
+            metadata: ptq1, experimentalNGramEnabled: false, isAppleSilicon: true), .none)
+
+        let args = Planner.serverArguments(modelPath: "/m.gguf", port: 9, speculation: .prismMTP(withNGram: true))
+        XCTAssertEqual(args[args.firstIndex(of: "--spec-type")! + 1], "draft-mtp,ngram-mod")
+        XCTAssertEqual(args[args.firstIndex(of: "--spec-draft-p-min")! + 1], "0.6")
+        XCTAssertEqual(Planner.prismTuningArguments[Planner.prismTuningArguments.firstIndex(of: "--min-p")! + 1], "0")
+
+        let model = ModelCatalog.model(id: "ternary-bonsai-2.5-27b-pq2-mtp")!
+        let repo = ["PTQ1_0.gguf", "PQ2_0.gguf", "PQ2_0-mtp.gguf", "mmproj-Q8_0.gguf", "README.md"].map {
+            HubFile(path: "Ternary-Bonsai-2.5-27B-\($0)", sizeBytes: 1, etag: "e", sha256: nil)
+        }
+        XCTAssertEqual(ModelDownloadManager.selectFiles(repo, for: model).map(\.path),
+                       ["Ternary-Bonsai-2.5-27B-README.md", "Ternary-Bonsai-2.5-27B-PQ2_0-mtp.gguf"])
     }
 }

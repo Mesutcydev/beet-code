@@ -78,16 +78,40 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
             case mtp
             case dflash(modelPath: String, maxDraftTokens: Int)
             case ngram
+            /// PrismML's Metal MTP preset, optionally stacked with ngram-mod.
+            case prismMTP(withNGram: Bool)
 
             var acceleration: EngineAcceleration {
                 switch self {
                 case .none: .standard
-                case .mtp: .mtp
+                case .mtp, .prismMTP: .mtp
                 case .dflash: .dflash
                 case .ngram: .ngram
                 }
             }
         }
+
+        /// `general.file_type` of Prism's PQ2_0 packing (Bonsai 2.5 PQ2_0 header).
+        static let prismPQ2FileType = 141
+
+        /// PrismML launcher settings for packed Prism weights: its Metal
+        /// kernels want flash attention, Bonsai 2.5 samples with min-p 0 (the
+        /// GGUF says 0.05), a 2K thinking budget keeps a base-M4 turn bounded,
+        /// and 4 context checkpoints cap hybrid-state copies (150 MiB each for
+        /// Bonsai 2.5; the default 32 could grow to ~4.8 GB on a 16 GB Mac).
+        static let prismTuningArguments = [
+            "--flash-attn", "on", "--top-p", "0.95", "--top-k", "20", "--min-p", "0",
+            "--reasoning-budget", "2048", "--ctx-checkpoints", "4",
+        ]
+
+        /// The fork's "+kernels" Metal switches. Base M4 / 16 GB, PQ2_0 + one
+        /// MTP draft: 12.3–13.1 → 14.5 tok/s decode and 33 → 44 tok/s
+        /// prefill, byte-identical greedy output; neutral on PTQ1_0.
+        static let prismEnvironment = [
+            "GGML_METAL_PQ2_COEF": "1",
+            "LLAMA_MTP_PREFILL_LEAN": "1",
+            "GGML_METAL_SSM_CONV_ROWS": "1",
+        ]
 
         /// Choose the stable speculative path after any explicit DFlash
         /// attempt. ngram-mod is an explicit, reversible preference and must
@@ -101,6 +125,14 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
             experimentalNGramEnabled: Bool,
             isAppleSilicon: Bool
         ) -> Speculation {
+            // Prism PQ2_0 ships Metal MTP kernels. Base M4 / 16 GB, Bonsai 2.5:
+            // MTP alone 15.5 tok/s on fresh text vs 12.2 plain; MTP + ngram-mod
+            // 14.8 fresh / 28.5 repeated vs ngram alone 8.3 / 24.2. So the
+            // explicit ngram preference rides along instead of replacing MTP.
+            // PTQ1_0 lost speed with MTP (9.8 → 7–9) and keeps the paths below.
+            if metadata?.fileType == prismPQ2FileType, metadata?.supportsDraftMTP == true {
+                return .prismMTP(withNGram: experimentalNGramEnabled)
+            }
             if experimentalNGramEnabled { return .ngram }
             if metadata?.supportsDraftMTP == true, !isAppleSilicon { return .mtp }
             return .none
@@ -287,6 +319,12 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
                 // Model-free and constant-memory (~16 MB). Upstream defaults
                 // deliberately require long matches to protect quality.
                 args += ["--spec-type", "ngram-mod"]
+            case .prismMTP(let withNGram):
+                // PrismML's Metal preset: one draft, kept only when confident.
+                // ngram-mod keeps its own 48–64 token drafts alongside.
+                args += ["--spec-type", withNGram ? "draft-mtp,ngram-mod" : "draft-mtp",
+                         "--spec-draft-n-min", "0", "--spec-draft-n-max", "1",
+                         "--spec-draft-p-min", "0.6"]
             }
             return args
         }
@@ -342,15 +380,23 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
         /// KV cache bytes per token (f16 K+V): 2 caches × layers × kv-heads ×
         /// head-dim × 2 bytes. Needs the transformer dims from the GGUF
         /// header; MHA models (no kv-head count) use the full head count.
+        /// Hybrid models only cache every `full_attention_interval`th layer
+        /// (rounded up, so an MTP layer is counted too); explicit key/value
+        /// lengths beat embedding / heads. Bonsai 2.5: ~68 KiB/token, not
+        /// the ~216 KiB the dense formula gave, so a base M4 gets ~24K
+        /// context instead of ~6K.
         static func kvBytesPerToken(metadata: GGUFMetadata) -> Int? {
-            guard let layers = metadata.blockCount,
+            guard let blocks = metadata.blockCount,
                   let embedding = metadata.embeddingLength,
                   let heads = metadata.attentionHeadCount, heads > 0
             else { return nil }
             let kvHeads = metadata.attentionHeadCountKV ?? heads
-            let headDim = embedding / heads
-            guard kvHeads > 0, headDim > 0 else { return nil }
-            let (value, overflow) = (2 * layers * kvHeads).multipliedReportingOverflow(by: headDim * 2)
+            let keyDim = metadata.attentionKeyLength ?? embedding / heads
+            let valueDim = metadata.attentionValueLength ?? keyDim
+            let interval = max(metadata.fullAttentionInterval ?? 1, 1)
+            let layers = (blocks + interval - 1) / interval
+            guard kvHeads > 0, keyDim > 0, valueDim > 0 else { return nil }
+            let (value, overflow) = (layers * kvHeads).multipliedReportingOverflow(by: (keyDim + valueDim) * 2)
             return overflow ? nil : value
         }
 
@@ -994,11 +1040,14 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
             mmprojPath: mmprojPath,
             loraPath: loraPath,
             loraScale: loraScale)
-        if let metadata = GGUFMetadata.read(from: URL(fileURLWithPath: modelPath)),
-           metadata.architecture == "lfm3", mmprojPath != nil {
+        let metadata = GGUFMetadata.read(from: URL(fileURLWithPath: modelPath))
+        if metadata?.architecture == "lfm3", mmprojPath != nil {
             child.arguments? += ["--reasoning", "off"]
         }
+        let packedPrism = [141, 142, 143].contains(metadata?.fileType ?? -1)
+        if packedPrism { child.arguments? += Planner.prismTuningArguments }
         child.environment = ShellRunner.sanitizedEnvironment()
+            .merging(packedPrism ? Planner.prismEnvironment : [:]) { _, prismValue in prismValue }
         child.standardOutput = FileHandle.nullDevice
         child.standardError = FileHandle.nullDevice
 

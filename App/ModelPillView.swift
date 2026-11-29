@@ -229,7 +229,9 @@ struct ModelSelectionPill: View {
         switch appState.enginePhase {
         case .ready(let name): return "Active model: \(name). Click to switch."
         case .loading(let name): return "Loading \(name)…"
-        case .failed: return "No usable model. Click to pick one."
+        // The load error (e.g. a missing runtime's install command) used to
+        // live only in Diagnostics; the warning pill now says why.
+        case .failed(let message): return "\(message) Click to pick another model."
         case .idle: return "No model loaded. Click to pick one."
         }
     }

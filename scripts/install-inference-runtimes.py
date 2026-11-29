@@ -37,8 +37,8 @@ RELEASES = {
                        'qwen35', 'qwen35moe', 'qwen4exp', 'qwen3tts', 'rwkv6qwen2',
                        'lfm2', 'lfm2moe', 'lfm3']),
     'llamaPrism': dict(
-        repo='PrismML-Eng/llama.cpp', build='prism-b12128-d7b2896',
-        sha256='7072bcece7b2ae5cc97db85b65f4a57d96a4f1b926555bc97cf48d6357b3e532',
+        repo='PrismML-Eng/llama.cpp', build='prism-b12220-41c86f7',
+        sha256='0281adb71a1d4000181aa3e9a0acbfec4189b1dc67dfb8091847b1c42aa0b10d',
         fileTypes=[141, 142, 143]),
 }
 

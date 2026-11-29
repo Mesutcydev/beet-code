@@ -7,7 +7,7 @@ Both macOS projects use these pinned versions:
 | MLX Swift | 0.32.3 | In-process MLX ABI required by MLX Swift LM 3.32.3 |
 | MLX Swift LM | 3.32.3 | Latest tagged LM release; its new rejected-tool-call and throwing-cache APIs are handled |
 | Upstream llama.cpp | v0.9.0 / b12110 | LFM2/3, Llama, and upstream Qwen GGUF architectures |
-| Prism llama.cpp | prism-b12128-d7b2896 | Bonsai PQ2_0 / PTQ1_0 packed weights |
+| Prism llama.cpp | prism-b12220-41c86f7 | Bonsai PQ2_0 / PTQ1_0 packed weights; Metal MTP + kernel switches for PQ2_0 |
 
 MLX Swift 0.33.0 is newer, but the tagged LM release requires the 0.32.x ABI.
 Do not mix those versions. Newer architectures absent from the tagged MLX
@@ -102,7 +102,7 @@ text/image chat and the iOS protocol remain unchanged.
 
 
 Sources: [llama.cpp v0.9.0](https://github.com/ggml-org/llama.cpp/releases/tag/v0.9.0),
-[Prism release](https://github.com/PrismML-Eng/llama.cpp/releases/tag/prism-b12128-d7b2896),
+[Prism release](https://github.com/PrismML-Eng/llama.cpp/releases/tag/prism-b12220-41c86f7),
 [Bonsai formats](https://github.com/PrismML-Eng/Bonsai-demo/blob/main/MODEL-FORMATS.md),
 [Liquid Omni GGUF](https://huggingface.co/LiquidAI/LFM3-Omni-2B-GGUF),
 [server API at b12110](https://github.com/ggml-org/llama.cpp/blob/b12110/tools/server/README.md),

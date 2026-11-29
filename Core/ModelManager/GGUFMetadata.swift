@@ -21,6 +21,13 @@ public struct GGUFMetadata: Sendable, Equatable {
     /// layers the model carries (Qwen3.5 MTP builds ship 1). Present means
     /// llama.cpp's `--spec-type draft-mtp` has tensors to draft with.
     public var mtpPredictLayers: Int?
+    /// Explicit head dims ("<arch>.attention.key_length"/".value_length");
+    /// Qwen3.5-family heads (256) are wider than embedding / head_count.
+    public var attentionKeyLength: Int?
+    public var attentionValueLength: Int?
+    /// Hybrid linear/full attention ("<arch>.full_attention_interval"):
+    /// only every Nth layer keeps a KV cache (Qwen3.5 family: 4).
+    public var fullAttentionInterval: Int?
 
     /// True when the GGUF ships MTP (nextn) layers for draft-mtp
     /// speculative decoding.
@@ -29,7 +36,9 @@ public struct GGUFMetadata: Sendable, Equatable {
     public init(architecture: String? = nil, contextLength: Int? = nil, modelName: String? = nil,
                 blockCount: Int? = nil, embeddingLength: Int? = nil,
                 attentionHeadCount: Int? = nil, attentionHeadCountKV: Int? = nil,
-                mtpPredictLayers: Int? = nil, fileType: Int? = nil) {
+                mtpPredictLayers: Int? = nil, fileType: Int? = nil,
+                attentionKeyLength: Int? = nil, attentionValueLength: Int? = nil,
+                fullAttentionInterval: Int? = nil) {
         self.architecture = architecture
         self.fileType = fileType
         self.contextLength = contextLength
@@ -39,13 +48,19 @@ public struct GGUFMetadata: Sendable, Equatable {
         self.attentionHeadCount = attentionHeadCount
         self.attentionHeadCountKV = attentionHeadCountKV
         self.mtpPredictLayers = mtpPredictLayers
+        self.attentionKeyLength = attentionKeyLength
+        self.attentionValueLength = attentionValueLength
+        self.fullAttentionInterval = fullAttentionInterval
     }
 
-    /// Header bytes read from disk. Metadata lives at the front of the file;
-    /// 4 MB covers even tokenizer-heavy models without loading the weights.
-    private static let headerLimit = 4 * 1024 * 1024
+    /// Header bytes read from disk. Metadata lives at the front of the file,
+    /// but big vocabularies push late keys far back: Bonsai 2.5 writes
+    /// general.file_type (Prism routing) after 10.5 MiB of tokenizer arrays,
+    /// so 4 MB silently routed it to an incompatible runtime. 32 MB is a
+    /// sub-0.1 s SSD read and still never touches the weights.
+    private static let headerLimit = 32 * 1024 * 1024
 
-    /// Reads up to the first 4 MB of `url` and parses the GGUF header.
+    /// Reads up to the first 32 MB of `url` and parses the GGUF header.
     /// Returns nil when the file can't be read or isn't GGUF.
     public static func read(from url: URL) -> GGUFMetadata? {
         guard let handle = try? FileHandle(forReadingFrom: url) else { return nil }
@@ -72,7 +87,8 @@ public struct GGUFMetadata: Sendable, Equatable {
         let suffixes = [
             ".context_length", ".block_count", ".embedding_length",
             ".attention.head_count", ".attention.head_count_kv",
-            ".nextn_predict_layers",
+            ".nextn_predict_layers", ".attention.key_length",
+            ".attention.value_length", ".full_attention_interval",
         ]
         var candidates: [String: [String: Int]] = [:]  // suffix → (key → value)
 
@@ -111,6 +127,9 @@ public struct GGUFMetadata: Sendable, Equatable {
         metadata.attentionHeadCount = resolve(".attention.head_count")
         metadata.attentionHeadCountKV = resolve(".attention.head_count_kv")
         metadata.mtpPredictLayers = resolve(".nextn_predict_layers")
+        metadata.attentionKeyLength = resolve(".attention.key_length")
+        metadata.attentionValueLength = resolve(".attention.value_length")
+        metadata.fullAttentionInterval = resolve(".full_attention_interval")
         return metadata
     }
 }

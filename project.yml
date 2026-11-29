@@ -71,8 +71,8 @@ targets:
       properties:
         CFBundleDisplayName: "Vamp Assistant"
         CFBundleIconName: AppIcon
-        CFBundleShortVersionString: "0.10.57"
-        CFBundleVersion: "136"
+        CFBundleShortVersionString: "0.10.58"
+        CFBundleVersion: "137"
         SUFeedURL: https://mesutcydev.github.io/vamp-assistant/appcast.xml
         SUPublicEDKey: "yjY7zlQpF4bDqZV/vVo21Am1NKtAFnypz2szzMvU4cc="
         SUEnableAutomaticChecks: true

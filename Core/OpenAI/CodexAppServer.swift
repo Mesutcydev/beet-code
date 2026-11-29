@@ -215,7 +215,7 @@ actor CodexAppServerClient {
         readerTask = Task { [weak self] in
             var buffer = Data()
             while let self, await self.isAlive {
-                let chunk = reader.availableData
+                let chunk = await offCooperativePool { reader.availableData }
                 if chunk.isEmpty {
                     // Stdout EOF is not the same as process exit. Reading
                     // terminationStatus while still running raises and aborts

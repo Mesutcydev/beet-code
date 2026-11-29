@@ -245,8 +245,9 @@ struct HyDeckStatus: View {
         }
     }
 
+    // ponytail: pulse only while loading. A loaded model sitting idle is
+    // steady state; a forever-pulsing ring kept the window animating.
     private var isLive: Bool {
-        if case .ready = appState.enginePhase { return true }
         if case .loading = appState.enginePhase { return true }
         return false
     }

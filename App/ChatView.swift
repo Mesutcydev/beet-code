@@ -546,21 +546,15 @@ private struct HyHomeHero: View {
     let needsModel: Bool
     let status: String
     let workspace: String?
-    @State private var lit = false
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
     var body: some View {
         VStack(spacing: 8) {
             if !short {
+                // ponytail: static on purpose. A repeatForever breath here ran
+                // the window at 120 Hz while idle and leaked into the
+                // surrounding hyDepth transition (scale/opacity/blur forever).
                 Image(systemName: "sparkle")
                     .font(.system(size: 28, weight: .regular))
                     .foregroundStyle(Hy.accent)
-                    .scaleEffect(lit ? 1 : 0.92)
-                    .opacity(lit ? 1 : 0.72)
-                    .onAppear {
-                        guard !reduceMotion else { lit = true; return }
-                        withAnimation(.timingCurve(0.45, 0, 0.55, 1, duration: 2.6).repeatForever(autoreverses: true)) { lit = true }
-                    }
                     .frame(height: 32)
                     .accessibilityHidden(true)
             }

@@ -123,10 +123,11 @@ extension Hy {
 }
 
 extension View {
-    /// Glass panel: blur, a hairline, a 1 pt top highlight and a slow sheen.
-    /// OLED: true black with a hairline and nothing moving.
-    func hyPanel(radius: CGFloat = 16, sheen: Bool = true, floating: Bool = false) -> some View {
-        modifier(HyPanelModifier(radius: radius, sheen: sheen, floating: floating))
+    /// Glass panel: blur, a hairline and a 1 pt top highlight. Nothing moves:
+    /// the panels are on screen all the time, so any idle motion here costs
+    /// a full-panel redraw over a material every frame.
+    func hyPanel(radius: CGFloat = 16, floating: Bool = false) -> some View {
+        modifier(HyPanelModifier(radius: radius, floating: floating))
     }
 
     /// The raised surface: composer, approval card, edit card, menus.
@@ -141,7 +142,6 @@ extension View {
 
 private struct HyPanelModifier: ViewModifier {
     let radius: CGFloat
-    let sheen: Bool
     let floating: Bool
 
     func body(content: Content) -> some View {
@@ -162,45 +162,11 @@ private struct HyPanelModifier: ViewModifier {
                     shape.stroke(Hy.sheen, lineWidth: 2).mask(alignment: .top) {
                         Rectangle().frame(height: 1.5)
                     }
-                    if sheen && !Hy.oled { HySheen(radius: radius) }
                 }
                 .clipShape(shape)
                 .allowsHitTesting(false)
             }
             .shadow(color: floating ? Color.black.opacity(Hy.oled ? 0 : 0.35) : .clear, radius: 32, y: 16)
-    }
-}
-
-/// A narrow white band that crosses the panel for 38 % of a 13 s cycle and
-/// rests for the remainder. No frames are produced while it rests.
-struct HySheen: View {
-    var radius: CGFloat
-    @State private var phase: CGFloat = -0.6
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.controlActiveState) private var activeState
-
-    var body: some View {
-        GeometryReader { proxy in
-            LinearGradient(
-                stops: [.init(color: .clear, location: 0.46),
-                        .init(color: Hy.sheen, location: 0.5),
-                        .init(color: .clear, location: 0.54)],
-                startPoint: .leading, endPoint: .trailing)
-                .frame(width: proxy.size.width * 3)
-                .rotationEffect(.degrees(15))
-                .offset(x: proxy.size.width * phase * 2 - proxy.size.width)
-        }
-        .clipShape(Hy.panelShape)
-        .opacity(reduceMotion || activeState == .inactive ? 0 : 1)
-        .task(id: reduceMotion) {
-            guard !reduceMotion else { return }
-            while !Task.isCancelled {
-                phase = 1.5
-                withAnimation(.timingCurve(0.45, 0, 0.55, 1, duration: 4.94)) { phase = -0.6 }
-                try? await Task.sleep(for: .seconds(13))
-            }
-        }
-        .accessibilityHidden(true)
     }
 }
 

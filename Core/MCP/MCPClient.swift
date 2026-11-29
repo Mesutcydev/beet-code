@@ -248,7 +248,7 @@ actor MCPConnection: MCPTransport {
         Task { [weak self] in
             var buffer = Data()
             while let self, await self.isAlive {
-                let chunk = reader.availableData
+                let chunk = await offCooperativePool { reader.availableData }
                 if chunk.isEmpty {
                     // EOF: the server exited.
                     await self.markDead()

@@ -289,12 +289,13 @@ public actor LocalAPIServer {
             guard let self else { return nil }
             return await self.defaultRoute(for: request)
         }
-        // The accept loop must NOT run on the actor — accept() blocks. A
-        // detached task blocks its own thread instead, and closing the
+        // The accept loop must NOT run on the actor — accept() blocks. It
+        // waits on a GCD thread (a detached task would still park one of the
+        // few cooperative threads for the app's lifetime), and closing the
         // listener socket in stop() ends the loop.
         acceptTask = Task.detached(priority: .userInitiated) { [weak self] in
             while true {
-                let (clientFD, remoteAddress) = Self.acceptClient(fd)
+                let (clientFD, remoteAddress) = await offCooperativePool { Self.acceptClient(fd) }
                 guard clientFD >= 0 else { return }  // listener closed or fatal errno
                 await self?.handleAccepted(
                     clientFD,
@@ -602,7 +603,7 @@ public actor LocalAPIServer {
     /// Blocking read isolated on a utility thread. Returns nil on error,
     /// empty Data on clean EOF.
     private static func readChunk(_ fd: Int32, limit: Int) async -> Data? {
-        await Task.detached(priority: .utility) { () -> Data? in
+        await offCooperativePool(qos: .utility) { () -> Data? in
             let buffer = UnsafeMutableRawPointer.allocate(byteCount: limit, alignment: 8)
             defer { buffer.deallocate() }
             var n = -1
@@ -611,7 +612,7 @@ public actor LocalAPIServer {
             } while n < 0 && errno == EINTR
             guard n > 0 else { return n == 0 ? Data() : nil }
             return Data(bytes: buffer, count: n)
-        }.value
+        }
     }
 
     // MARK: Response writing
@@ -670,7 +671,7 @@ public actor LocalAPIServer {
     /// Blocking writes isolated on a utility thread.
     private static func writeAll(_ fd: Int32, _ data: Data) async -> Bool {
         guard !data.isEmpty else { return true }
-        return await Task.detached(priority: .utility) {
+        return await offCooperativePool(qos: .utility) {
             var offset = 0
             let bytes = [UInt8](data)
             while offset < bytes.count {
@@ -688,7 +689,7 @@ public actor LocalAPIServer {
                 offset += written
             }
             return true
-        }.value
+        }
     }
 
     private static func reason(for status: Int) -> String {
@@ -707,5 +708,19 @@ public actor LocalAPIServer {
         case 503: "Service Unavailable"
         default: "Unknown"
         }
+    }
+}
+
+/// Runs a blocking call (accept, read, write, `availableData`) on a GCD thread.
+/// Swift concurrency has one cooperative thread per core; a task parked in a
+/// syscall holds one until it returns, and the API server, MCP clients and the
+/// Codex app server each held one for their whole lifetime. GCD grows its pool
+/// for blocked work, so that is where waiting belongs.
+func offCooperativePool<T: Sendable>(
+    qos: DispatchQoS.QoSClass = .userInitiated,
+    _ work: @escaping @Sendable () -> T
+) async -> T {
+    await withCheckedContinuation { continuation in
+        DispatchQueue.global(qos: qos).async { continuation.resume(returning: work()) }
     }
 }

@@ -25,4 +25,15 @@ The Spotlight × Theater redesign of the Mac app. Native macOS chrome and glass,
 
 ## Distribution verification
 
-_Filled in at release._
+- arm64 Release archive with bundled runtimes, signed with Developer ID Application for team `PUH4GMFV56`, hardened runtime, secure timestamp, no debugger entitlement.
+- Apple notarization accepted with zero issues. Submission `c82eb0b9-395a-4473-a198-e8fec2269813`. The ticket is stapled.
+- The exported app and the app extracted from the public ZIP both pass deep strict signature checks, stapled-ticket validation and Gatekeeper (`Notarized Developer ID`).
+- Sparkle 2.10.0 signs with the existing `vamp-assistant` Keychain account; its public key matches the app's `SUPublicEDKey`. The new feed and archive signatures verify. The feed lists 0.10.57 (136) above 0.10.56, 0.10.54 and 0.10.53.
+- Public archive: `Vamp-Assistant-0.10.57-build-136-public.zip`, 42,263,747 bytes.
+- SHA-256: `1c249d42affdcd35e304ec22105c7a0d97a056e0365024d817db8be0cdf14bcc`.
+- macOS unit checks: 1,145 tests, 51 existing skips, zero failures. The iOS companion suite was not run; no iOS files changed.
+- Checked in the running app at full screen 1512 × 982, regular 1280 × 800, compact 1024 × 700, narrow 800 × 640 and the 600 × 480 minimum; in dark, light and OLED, including a live switch between dark and OLED; with the window active and inactive; and with the deck and lane docked and floating.
+
+## Publication
+
+[Release v0.10.57](https://github.com/Mesutcydev/vamp-assistant/releases/tag/v0.10.57) provides the ZIP and checksum. The signed feed is published at the existing GitHub Pages URL. Users of 0.10.53, 0.10.54 and 0.10.56 receive it through Sparkle.

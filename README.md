@@ -50,7 +50,7 @@ The resulting `Vamp-Assistant-iOS-*-unsigned.ipa` can be re-signed with AltStore
 
 Vamp Assistant can use [TinyFish Search](https://docs.tinyfish.ai/search-api) for current, ranked web sources, snippets, and URLs. Add the key in **Settings → Providers → TinyFish Search**; it is stored in the Mac Keychain and the read-only `web_search` tool is then available in Assistant, Code, browser-control, and bot runs. The assistant can pass a returned URL to `web_fetch` or the in-app browser for verification. For headless/CLI use, set `TINYFISH_API_KEY` before launching the host. No TinyFish key is bundled with the app.
 
-**Install:** [download the notarized Apple Silicon ZIP](https://github.com/Mesutcydev/vamp-assistant/releases/download/v0.10.57/Vamp-Assistant-0.10.57-build-136-public.zip), extract it, and move **Vamp Assistant.app** to Applications. Apple Silicon + macOS 15+.
+**Install:** [download the notarized Apple Silicon ZIP](https://github.com/Mesutcydev/vamp-assistant/releases/download/v0.10.58/Vamp-Assistant-0.10.58-build-137-public.zip), extract it, and move **Vamp Assistant.app** to Applications. Apple Silicon + macOS 15+.
 
 > This release is Developer ID signed and notarized by Apple. Sparkle checks for updates automatically; use **Vamp Assistant → Check for Updates…** to check manually.
 
@@ -78,6 +78,12 @@ to overwrite an existing version/build artifact; choose a new build number.
 See [release audit](docs/RELEASE-AUDIT-2026-09-04.md) and
 [implementation and verification log](docs/RELEASE-IMPROVEMENTS-2026-09-04.md)
 for the current release work.
+
+## v0.10.58 — Quiet when idle
+
+- The app no longer works the Mac while it sits idle. 0.10.57 used about 36 % CPU with nothing running; 0.10.58 uses about 2 %.
+- The start screen's sparkle and the model dot hold still, and the glass panels no longer carry a moving sheen.
+- The local API server, MCP connections and the Codex app server no longer hold Swift concurrency threads while they wait.
 
 ## v0.10.57 — Spotlight × Theater redesign
 
@@ -557,7 +563,7 @@ Project policy reference: [`docs/PROJECT-POLICY.md`](docs/PROJECT-POLICY.md).
 - 8 GB Macs: Qwen3 1.7B is the recommended first model; 4B is marginal; 7B+ is refused by the admission gate on this tier.
 
 
-Source for the current macOS release: [v0.10.57](https://github.com/Mesutcydev/vamp-assistant/tree/v0.10.57).
+Source for the current macOS release: [v0.10.58](https://github.com/Mesutcydev/vamp-assistant/tree/v0.10.58).
 
 ## Build
 

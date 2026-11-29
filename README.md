@@ -6,7 +6,7 @@ A native, assistant-first **Apple Silicon macOS companion**. Vamp Assistant runs
 [![Open source](https://img.shields.io/badge/Open%20source-7A1F3D?style=for-the-badge)](LICENSE)
 
 <p align="center">
-  <img src="docs/screenshots/app.png" alt="Vamp Assistant — chats, composer, and faded window atmosphere" width="960">
+  <img src="docs/screenshots/app.png" alt="Vamp Assistant macOS window with a chat deck, the conversation, an agent lane with live run steps and a context gauge, and the composer" width="960">
 </p>
 
 <p align="center">
@@ -18,19 +18,15 @@ A native, assistant-first **Apple Silicon macOS companion**. Vamp Assistant runs
 
 Vamp Assistant keeps chats, specialist bots, browser and Mac control together. Assistant mode can search and browse the web and save generated text documents through a user-controlled native Save panel; projects, shell, files, and Simulator remain available through the optional Code capability.
 
-| Homepage | Imported chats |
+| Start screen | Light appearance |
 | --- | --- |
-| <img src="docs/previews/homepage.jpg" alt="Vamp Assistant homepage" width="480"> | <img src="docs/previews/imported-chats.jpg" alt="Collapsed imported chat groups" width="480"> |
+| <img src="docs/previews/homepage.jpg" alt="Vamp Assistant start screen in dark: one question and the composer below the middle" width="480"> | <img src="docs/previews/chat-light.jpg" alt="A chat in the light appearance with the chat deck and the composer" width="480"> |
 
-| iOS Simulator | In-app browser |
+| Docked panels | OLED appearance |
 | --- | --- |
-| <img src="docs/previews/simulator.jpg" alt="Vamp Assistant iOS Simulator panel" width="480"> | <img src="docs/previews/browser.jpg" alt="Vamp Assistant browser panel" width="480"> |
+| <img src="docs/previews/browser.jpg" alt="A chat with the Browser and Diagnostics panes docked beside it" width="480"> | <img src="docs/previews/chat-oled.jpg" alt="A chat in the OLED appearance: true black with hairlines" width="480"> |
 
-| Remote sessions |
-| --- |
-| <img src="docs/previews/remote-pairing.jpg" alt="Vamp Assistant remote sessions pairing view" width="480"> |
-
-The [Vamp Assistant site](https://mesutcydev.github.io/vamp-assistant/) has the full preview gallery, light/dark mode, and app details.
+The [Vamp Assistant site](https://mesutcydev.github.io/vamp-assistant/) has the full preview gallery, a dark-only design, and app details.
 
 ## Vamp Assistant for iPhone and iPad
 
@@ -54,7 +50,7 @@ The resulting `Vamp-Assistant-iOS-*-unsigned.ipa` can be re-signed with AltStore
 
 Vamp Assistant can use [TinyFish Search](https://docs.tinyfish.ai/search-api) for current, ranked web sources, snippets, and URLs. Add the key in **Settings → Providers → TinyFish Search**; it is stored in the Mac Keychain and the read-only `web_search` tool is then available in Assistant, Code, browser-control, and bot runs. The assistant can pass a returned URL to `web_fetch` or the in-app browser for verification. For headless/CLI use, set `TINYFISH_API_KEY` before launching the host. No TinyFish key is bundled with the app.
 
-**Install:** [download the notarized Apple Silicon ZIP](https://github.com/Mesutcydev/vamp-assistant/releases/download/v0.10.56/Vamp-Assistant-0.10.56-build-135-public.zip), extract it, and move **Vamp Assistant.app** to Applications. Apple Silicon + macOS 15+.
+**Install:** [download the notarized Apple Silicon ZIP](https://github.com/Mesutcydev/vamp-assistant/releases/download/v0.10.57/Vamp-Assistant-0.10.57-build-136-public.zip), extract it, and move **Vamp Assistant.app** to Applications. Apple Silicon + macOS 15+.
 
 > This release is Developer ID signed and notarized by Apple. Sparkle checks for updates automatically; use **Vamp Assistant → Check for Updates…** to check manually.
 
@@ -82,6 +78,17 @@ to overwrite an existing version/build artifact; choose a new build number.
 See [release audit](docs/RELEASE-AUDIT-2026-09-04.md) and
 [implementation and verification log](docs/RELEASE-IMPROVEMENTS-2026-09-04.md)
 for the current release work.
+
+## v0.10.57 — Spotlight × Theater redesign
+
+- Three-pane window: a chat deck on the left with each chat as a card, the conversation in the middle, and an agent lane on the right with live run steps, a context gauge, and Undo checkpoint and Review.
+- Toolbar with a stacked-cards deck button and New chat beside the traffic lights, a centred title pill that opens the chat and command switcher (⌘K), and Browser, Simulator and Agent lane buttons.
+- Layout adapts to window size: the agent lane docks at 1168 pt and the chat deck at 888 pt, and each floats below that width. The minimum window is 600 × 480.
+- Composer with Auto, Plan and Goal modes above one raised card. Send turns into Stop while the agent runs, and approvals dock above the composer.
+- Transcript reads like a document: your turns are headings, replies are prose, and tool work is a quiet list of steps. Runs that change files end in a card with Revert and Review.
+- Dark, light and OLED appearances, with one accent that follows the macOS accent colour. Reduce Motion turns animation off.
+- Accent, typeface and text size settings now take effect. They were silently ignored before.
+
 ## v0.10.28 — Reliable remote login input
 
 - Remote Unlock sends every password character as both its physical key event and its Unicode value, fixing login-window beeps while preserving the active Mac keyboard layout.
@@ -550,7 +557,7 @@ Project policy reference: [`docs/PROJECT-POLICY.md`](docs/PROJECT-POLICY.md).
 - 8 GB Macs: Qwen3 1.7B is the recommended first model; 4B is marginal; 7B+ is refused by the admission gate on this tier.
 
 
-Source for the current macOS release: [v0.10.56](https://github.com/Mesutcydev/vamp-assistant/tree/v0.10.56).
+Source for the current macOS release: [v0.10.57](https://github.com/Mesutcydev/vamp-assistant/tree/v0.10.57).
 
 ## Build
 

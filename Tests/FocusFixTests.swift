@@ -99,11 +99,12 @@ final class AppearanceConvergenceTests: XCTestCase {
         let dark = components(.darkAqua)
         XCTAssertGreaterThan(light.redComponent, 0.8)
         XCTAssertLessThan(dark.redComponent, 0.2)
-        XCTAssertEqual(light.redComponent, 246.0 / 255, accuracy: 0.005)
-        XCTAssertEqual(light.greenComponent, 247.0 / 255, accuracy: 0.005)
-        XCTAssertEqual(dark.redComponent, 25.0 / 255, accuracy: 0.005)
-        XCTAssertEqual(dark.greenComponent, 25.0 / 255, accuracy: 0.005)
-        XCTAssertEqual(dark.blueComponent, 25.0 / 255, accuracy: 0.005)
+        // Hybrid ground: #FFFFFF light, #1C1C1E dark.
+        XCTAssertEqual(light.redComponent, 1, accuracy: 0.005)
+        XCTAssertEqual(light.greenComponent, 1, accuracy: 0.005)
+        XCTAssertEqual(dark.redComponent, 28.0 / 255, accuracy: 0.005)
+        XCTAssertEqual(dark.greenComponent, 28.0 / 255, accuracy: 0.005)
+        XCTAssertEqual(dark.blueComponent, 30.0 / 255, accuracy: 0.005)
     }
 }
 

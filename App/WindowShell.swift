@@ -8,65 +8,77 @@ enum ShellDestination: Hashable, Identifiable {
     }
 }
 
+/// The deck: Spotlight's chat cards on Theater's glass panel. The toolbar
+/// band floats over its top; the model status and Settings sit at its foot.
 struct ShellSidebar: View {
     @Binding var destination: ShellDestination
     @Binding var historySearch: String
     var searchFocusRevision: Int
     @Binding var showRemoteAccess: Bool
+    var topInset: CGFloat = 0
     var onSettings: () -> Void
+    var onModels: () -> Void = {}
     var onOpenInNewWindow: (UUID) -> Void
     @FocusState private var searchFocused: Bool
 
     var body: some View {
-        VStack(spacing: 0) {
-            HStack(spacing: 10) {
-                Image(systemName: "sparkles").font(.system(size: 17, weight: .medium))
-                    .foregroundStyle(Theme.accentText)
-                Text("Vamp Assistant").font(.system(size: 14, weight: .semibold))
-                Spacer(minLength: 0)
-            }
-            .padding(.horizontal, 18).frame(height: 48)
-            VStack(spacing: 4) {
-                WorkspaceNavigationRow(title: "Chats", symbol: "bubble.left.and.bubble.right",
-                    selected: destination == .conversations) { destination = .conversations }
-                WorkspaceNavigationRow(title: "Devices", symbol: "iphone",
-                    selected: destination == .devices) { destination = .devices }
-            }.padding(.horizontal, 8)
-            Divider().padding(12)
+        VStack(alignment: .leading, spacing: 8) {
             switch destination {
             case .conversations:
                 VampSearchField(placeholder: "Search chats", text: $historySearch,
                                 focus: $searchFocused, identifier: "conversation-search")
-                    .padding(.horizontal, 12).padding(.bottom, 8)
                 SidebarView(showRemoteAccess: $showRemoteAccess, onClose: {},
                     historySearch: $historySearch, onOpenInNewWindow: onOpenInNewWindow)
             case .devices:
-                VStack(alignment: .leading, spacing: 8) {
-                    Text("Continue anywhere").font(.system(size: 12, weight: .semibold))
-                    Text("Pair your phone or tablet to access this Mac’s conversations and tools.")
-                        .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                }.padding(.horizontal, 18)
+                deckHeading("Devices")
+                Text("Pair your phone or tablet to reach this Mac’s chats and tools.")
+                    .font(.system(size: 13))
+                    .foregroundStyle(Hy.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .padding(.horizontal, 12)
                 Spacer(minLength: 0)
+                backToChats
             case .settings(let current):
-                VStack(spacing: 4) {
-                    ForEach(SettingsView.Tab.navigationTabs) { tab in
-                        WorkspaceNavigationRow(title: tab.rawValue, symbol: tab.icon,
-                            selected: current == tab) { destination = .settings(tab) }
+                deckHeading("Settings")
+                ScrollView {
+                    VStack(spacing: 2) {
+                        ForEach(SettingsView.Tab.navigationTabs) { tab in
+                            WorkspaceNavigationRow(title: tab.rawValue, symbol: tab.icon,
+                                selected: current == tab) { destination = .settings(tab) }
+                        }
                     }
-                }.padding(.horizontal, 8)
-                Spacer(minLength: 0)
+                }
+                .scrollIndicators(.never)
+                backToChats
             }
-            WorkspaceNavigationRow(title: "Settings", symbol: "gearshape",
-                selected: isSettings) { onSettings() }
-                .padding(8)
+            HyDeckStatus(onModels: onModels,
+                         onDevices: { destination = .devices },
+                         onSettings: onSettings,
+                         settingsSelected: isSettings)
         }
-        .background(Theme.navigationSurface)
-        .foregroundStyle(Theme.textPrimary)
+        .padding(.top, topInset)
+        .padding(8)
+        .foregroundStyle(Hy.text)
         .onChange(of: searchFocusRevision) { _, _ in searchFocused = true }
     }
+
+    private func deckHeading(_ title: String) -> some View {
+        Text(title)
+            .hyLabel()
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 4)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private var backToChats: some View {
+        WorkspaceNavigationRow(title: "Back to chats", symbol: "chevron.left") { destination = .conversations }
+    }
+
     private var isSettings: Bool { if case .settings = destination { true } else { false } }
 }
 
+/// A deck row: 8 × 12 padding, radius 8, hover tint, accent wash when chosen.
 struct WorkspaceNavigationRow: View {
     let title: String
     let symbol: String
@@ -75,19 +87,23 @@ struct WorkspaceNavigationRow: View {
     @State private var hovering = false
     var body: some View {
         Button(action: action) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol).font(.system(size: 14)).frame(width: 20)
-                    .foregroundStyle(selected ? Theme.accentText : Theme.textSecondary)
+            HStack(spacing: 8) {
+                Image(systemName: symbol).font(.system(size: 13)).frame(width: 20)
+                    .foregroundStyle(selected ? Hy.text : Hy.text2)
                 Text(title).font(.system(size: 13, weight: selected ? .semibold : .regular))
+                    .foregroundStyle(Hy.text)
                 Spacer(minLength: 0)
             }
-            .padding(.horizontal, 10).frame(minHeight: 34)
+            .padding(.horizontal, 12).frame(minHeight: 36)
             .contentShape(Rectangle())
-            .background(selected ? Theme.accentSoft : hovering ? Theme.navigationRowHover : .clear,
-                        in: RoundedRectangle(cornerRadius: 6))
+            .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .fill(selected ? (Hy.oled ? Color.clear : Hy.accentWash) : hovering ? Hy.hover : .clear))
+            .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                .strokeBorder(selected && Hy.oled ? Hy.accent.opacity(0.7) : .clear, lineWidth: 1))
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
+        .animation(Hy.Motion.hover, value: hovering)
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

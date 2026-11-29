@@ -16,7 +16,7 @@ struct WorkspaceDockView: View {
                 WorkspaceDockNodeView(node: dock.root, dock: dock, content: content)
             }
         }
-        .background(Theme.workspaceCanvas)
+        .background(Hy.bg)
     }
 }
 
@@ -172,18 +172,21 @@ private struct WorkspaceDockGroupView: View {
     var body: some View {
         GeometryReader { geometry in
             VStack(spacing: 0) {
-                ScrollView(.horizontal) {
-                    HStack(spacing: 4) {
-                        ForEach(group.tabs) { panel in
-                            tab(panel)
+                // A lone conversation needs no tab: the strip appears only
+                // once a second pane (browser, simulator, changes) joins it.
+                if group.tabs.count > 1 || group.selected != .conversation {
+                    ScrollView(.horizontal) {
+                        HStack(alignment: .bottom, spacing: 4) {
+                            ForEach(group.tabs) { panel in
+                                tab(panel)
+                            }
                         }
+                        .padding(.horizontal, 8)
                     }
-                    .padding(.horizontal, 6)
+                    .scrollIndicators(.hidden)
+                    .frame(height: 36, alignment: .bottom)
+                    Rectangle().fill(Hy.line2).frame(height: 0.5)
                 }
-                .scrollIndicators(.hidden)
-                .frame(height: 36)
-                .background(Theme.surface)
-                Divider()
                 content(group.selected)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
                     .clipped()
@@ -203,9 +206,9 @@ private struct WorkspaceDockGroupView: View {
         HStack(spacing: 0) {
             Button { dock.select(panel) } label: {
                 Label(panel.title, systemImage: panel.symbol)
-                    .font(.system(size: 12, weight: group.selected == panel ? .semibold : .regular))
+                    .font(.system(size: 13, weight: group.selected == panel ? .semibold : .regular))
                     .lineLimit(1)
-                    .padding(.horizontal, 10)
+                    .padding(.horizontal, 12)
                     .frame(height: 28)
                     .contentShape(Rectangle())
             }
@@ -223,14 +226,13 @@ private struct WorkspaceDockGroupView: View {
                 .accessibilityLabel("Close \(panel.title)")
             }
         }
-        .foregroundStyle(group.selected == panel ? Theme.textPrimary : Theme.textSecondary)
-        .background(group.selected == panel ? Theme.surfaceInset : .clear,
-                    in: RoundedRectangle(cornerRadius: 6))
-        .overlay(alignment: .bottom) {
-            if group.selected == panel {
-                Rectangle().fill(Theme.accent).frame(height: 2).padding(.horizontal, 8)
-            }
-        }
+        .foregroundStyle(group.selected == panel ? Hy.text : Hy.text2)
+        .frame(height: group.selected == panel ? 32 : 28)
+        .background(UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8, style: .continuous)
+            .fill(group.selected == panel ? Hy.raise : .clear))
+        .overlay(UnevenRoundedRectangle(topLeadingRadius: 8, topTrailingRadius: 8, style: .continuous)
+            .strokeBorder(group.selected == panel ? Hy.line2 : .clear, lineWidth: 0.5))
+        .animation(Hy.Motion.spring, value: group.selected)
         .onDrag {
             let provider = NSItemProvider()
             let data = Data("\(dock.dragIdentity.uuidString)\n\(panel.id)".utf8)

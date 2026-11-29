@@ -331,36 +331,23 @@ struct SuggestionRow: View {
         return Array(all[r...] + all[..<r])
     }
 
+    /// Spotlight's suggestions: 32 high capsules, 8 apart, centred under
+    /// the composer. As many as fit; the arrow rotates the set.
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Try something")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(Color(nsColor: .secondaryLabelColor))
-            HStack(spacing: 10) {
-                ForEach(suggestions.prefix(max(1, min(5, Int((availableWidth - 100) / 190))))) { suggestion in
-                    Button {
-                        select(suggestion)
-                    } label: {
-                        HStack(spacing: 7) {
-                            Circle().fill(suggestion.marker).frame(width: 6, height: 6)
-                                .accessibilityHidden(true)
-                            Text(suggestion.text)
-                                .font(.system(size: 12))
-                        }
-                    }
-                    .buttonStyle(.bordered)
-                    .controlSize(.large)
+        HStack(spacing: 8) {
+            ForEach(suggestions.prefix(max(1, min(4, Int((availableWidth - 40) / 150))))) { suggestion in
+                Button { select(suggestion) } label: { Text(suggestion.text) }
+                    .buttonStyle(HyPillButtonStyle())
                     .accessibilityLabel(suggestion.text)
-                }
-                Button { rotation += 1 } label: {
-                    Image(systemName: "arrow.clockwise")
-                }
-                .buttonStyle(.bordered)
-                .controlSize(.large)
-                .help("Refresh suggestions")
-                .accessibilityLabel("Refresh suggestions")
             }
+            Button { withAnimation(Hy.Motion.spring) { rotation += 1 } } label: {
+                Image(systemName: "arrow.clockwise").font(.system(size: 12, weight: .medium))
+            }
+            .buttonStyle(HyIconButtonStyle(size: 32))
+            .help("More suggestions")
+            .accessibilityLabel("More suggestions")
         }
+        .frame(maxWidth: .infinity)
     }
 
     private func select(_ suggestion: Suggestion) {

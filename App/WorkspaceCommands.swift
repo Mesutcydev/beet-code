@@ -88,12 +88,17 @@ struct WorkspaceAppCommands: Commands {
     }
 }
 
+/// The chat and command switcher behind the title pill (⌘K): a search field,
+/// recent chats, then commands. Arrows move, Return runs, Escape closes.
 struct WorkspaceCommandPalette: View {
     let actions: WorkspaceActions
     let onClose: () -> Void
     @State private var query = ""
     @State private var selected = 0
+    private var index = RecentChatIndex.shared
     @FocusState private var searchFocused: Bool
+
+    private typealias RecentChat = RecentChatIndex.Item
 
     private struct Command: Identifiable {
         let id: String
@@ -101,9 +106,21 @@ struct WorkspaceCommandPalette: View {
         let shortcut: String
         let perform: () -> Void
     }
+
+    private enum Row: Identifiable {
+        case chat(RecentChat)
+        case command(Command)
+        var id: String {
+            switch self {
+            case .chat(let chat): "chat-" + chat.id.uuidString
+            case .command(let command): "cmd-" + command.id
+            }
+        }
+    }
+
     private var commands: [Command] {
         var items: [Command] = [
-            .init(id: "New chat", symbol: "square.and.pencil", shortcut: "⌘N", perform: actions.newChat),
+            .init(id: "New chat", symbol: "plus", shortcut: "⌘N", perform: actions.newChat),
             .init(id: "Search chats", symbol: "magnifyingglass", shortcut: "⌘F", perform: actions.search),
             .init(id: "Open project…", symbol: "folder", shortcut: "⇧⌘O", perform: actions.openProject),
             .init(id: "Models & connections", symbol: "cpu", shortcut: "⇧⌘M", perform: actions.models),
@@ -120,52 +137,134 @@ struct WorkspaceCommandPalette: View {
         return items.filter { query.isEmpty || $0.id.localizedCaseInsensitiveContains(query) }
     }
 
+    private var chats: [RecentChat] {
+        let matches = index.items.filter { query.isEmpty || $0.title.localizedCaseInsensitiveContains(query) }
+        return Array(matches.prefix(query.isEmpty ? 5 : 8))
+    }
+
+    private var rows: [Row] { chats.map(Row.chat) + commands.map(Row.command) }
+
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 12) {
-                Image(systemName: "magnifyingglass").foregroundStyle(Theme.textSecondary)
-                TextField("Search actions…", text: $query)
-                    .textFieldStyle(.plain).font(.system(size: 15))
+                Image(systemName: "magnifyingglass")
+                    .font(.system(size: 15))
+                    .foregroundStyle(Hy.text3)
+                TextField("", text: $query, prompt: Text("Search chats and commands").foregroundStyle(Hy.text3))
+                    .accessibilityLabel("Search chats and commands")
+                    .textFieldStyle(.plain)
+                    .font(.system(size: 16))
+                    .foregroundStyle(Hy.text)
                     .focused($searchFocused)
-                    .onSubmit { if commands.indices.contains(selected) { run(commands[selected]) } }
+                    .onSubmit { runSelected() }
                     .accessibilityIdentifier("command-palette-search")
-                Button("Done", action: onClose).keyboardShortcut(.cancelAction)
-                    .buttonStyle(.borderless)
-            }.padding(20)
-            Divider()
+            }
+            .padding(.horizontal, 16)
+            .frame(height: 40)
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Hy.oled ? Color.clear : Hy.sel))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Hy.oled ? Hy.line2 : .clear, lineWidth: 0.5))
+            .padding(.bottom, 4)
+
             ScrollViewReader { proxy in
                 ScrollView {
-                    LazyVStack(spacing: 4) {
-                        ForEach(Array(commands.enumerated()), id: \.element.id) { index, command in
-                            Button { run(command) } label: {
-                                HStack(spacing: 12) {
-                                    Image(systemName: command.symbol).frame(width: 20)
-                                    Text(command.id)
-                                    Spacer()
-                                    Text(command.shortcut).foregroundStyle(Theme.textSecondary)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if !chats.isEmpty {
+                            Text(query.isEmpty ? "Recent chats" : "Chats").hyLabel().padding(.horizontal, 12).padding(.vertical, 4)
+                            ForEach(Array(chats.enumerated()), id: \.element.id) { index, chat in
+                                row(index: index, symbol: "bubble.left", title: chat.title,
+                                    meta: SessionTitle.compactAge(chat.updatedAt), shortcut: index < 5 && query.isEmpty ? "⌘\(index + 1)" : "") {
+                                    open(chat)
                                 }
-                                .font(.system(size: 13)).padding(.horizontal, 12).frame(height: 36)
-                                .contentShape(Rectangle())
                             }
-                            .buttonStyle(.plain)
-                            .background(selected == index ? Theme.accent.opacity(0.1) : .clear,
-                                        in: RoundedRectangle(cornerRadius: 6))
-                            .id(index)
                         }
-                        if commands.isEmpty { ContentUnavailableView.search(text: query).frame(height: 160) }
-                    }.padding(12)
+                        if !commands.isEmpty {
+                            Text("Commands").hyLabel().padding(.horizontal, 12).padding(.top, 8).padding(.bottom, 4)
+                            ForEach(Array(commands.enumerated()), id: \.element.id) { offset, command in
+                                row(index: chats.count + offset, symbol: command.symbol, title: command.id,
+                                    meta: "", shortcut: command.shortcut) { run(command) }
+                            }
+                        }
+                        if rows.isEmpty {
+                            Text("Nothing matches “\(query)”.")
+                                .font(.system(size: 13))
+                                .foregroundStyle(Hy.text3)
+                                .frame(maxWidth: .infinity, minHeight: 80)
+                        }
+                    }
                 }
-                .onChange(of: selected) { _, index in proxy.scrollTo(index) }
+                .scrollIndicators(.never)
+                .frame(maxHeight: 420)
+                .onChange(of: selected) { _, index in
+                    if rows.indices.contains(index) { proxy.scrollTo(rows[index].id) }
+                }
             }
         }
-        .frame(minWidth: 360, idealWidth: 520, maxWidth: 640, minHeight: 280, idealHeight: 460)
-        .background(Theme.surface)
-        .foregroundStyle(Theme.textPrimary)
+        .padding(8)
+        .background(RoundedRectangle(cornerRadius: 20, style: .continuous).fill(Hy.raise))
+        .overlay(RoundedRectangle(cornerRadius: 20, style: .continuous).strokeBorder(Hy.line2, lineWidth: 0.5))
+        .shadow(color: Color.black.opacity(Hy.oled ? 0 : 0.4), radius: 32, y: 16)
+        .fixedSize(horizontal: false, vertical: true)
         .onAppear { searchFocused = true }
         .onChange(of: query) { _, _ in selected = 0 }
-        .onKeyPress(.downArrow) { selected = min(commands.count - 1, selected + 1); return .handled }
+        .onKeyPress(.downArrow) { selected = min(max(0, rows.count - 1), selected + 1); return .handled }
         .onKeyPress(.upArrow) { selected = max(0, selected - 1); return .handled }
+        .onKeyPress(.escape) { onClose(); return .handled }
+        .onKeyPress(keys: ["1", "2", "3", "4", "5"], phases: .down) { press in
+            guard press.modifiers == .command, query.isEmpty,
+                  let digit = Int(press.characters), chats.indices.contains(digit - 1) else { return .ignored }
+            open(chats[digit - 1])
+            return .handled
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Switch chat")
+        .accessibilityAddTraits(.isModal)
     }
+
+    private func row(index: Int, symbol: String, title: String, meta: String, shortcut: String,
+                     action: @escaping () -> Void) -> some View {
+        let isSelected = index == selected
+        return Button(action: action) {
+            HStack(spacing: 12) {
+                Image(systemName: symbol)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Hy.text2)
+                    .frame(width: 16)
+                Text(title)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(Hy.text)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                if !meta.isEmpty { Text(meta).font(.system(size: 11)).foregroundStyle(Hy.text3) }
+                if !shortcut.isEmpty { HyKbd(text: shortcut) }
+            }
+            .padding(.horizontal, 12)
+            .frame(height: 40)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(isSelected ? (Hy.oled ? Color.clear : Hy.accentWash) : .clear))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(isSelected && Hy.oled ? Hy.accent.opacity(0.7) : .clear, lineWidth: 1))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .onHover { if $0 { selected = index } }
+        .id(rows.indices.contains(index) ? rows[index].id : "\(index)")
+        .accessibilityAddTraits(isSelected ? .isSelected : [])
+    }
+
+    private func runSelected() {
+        guard rows.indices.contains(selected) else { return }
+        switch rows[selected] {
+        case .chat(let chat): open(chat)
+        case .command(let command): run(command)
+        }
+    }
+
+    private func open(_ chat: RecentChat) {
+        onClose()
+        NotificationCenter.default.post(name: .openSessionRecord, object: chat.id)
+    }
+
     private func run(_ command: Command) { onClose(); command.perform() }
 }
 
@@ -181,5 +280,26 @@ extension EnvironmentValues {
 extension NotificationCenter {
     func postWorkspace(name: Notification.Name, object: Any?, windowID: String?) {
         post(name: name, object: object, userInfo: windowID.map { ["workspaceWindowID": $0] })
+    }
+}
+
+
+/// The chats the deck has already decrypted, shared with the ⌘K switcher so
+/// it never decrypts the history a second time.
+@Observable @MainActor
+final class RecentChatIndex {
+    static let shared = RecentChatIndex()
+    struct Item: Identifiable, Equatable {
+        let id: UUID
+        let title: String
+        let updatedAt: Date
+    }
+    var items: [Item] = []
+
+    func update(from records: [SessionRecord]) {
+        items = records
+            .sorted { $0.updatedAt > $1.updatedAt }
+            .prefix(60)
+            .map { Item(id: $0.id, title: SessionTitle.display(for: $0), updatedAt: $0.updatedAt) }
     }
 }

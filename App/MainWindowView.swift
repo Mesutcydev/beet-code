@@ -40,8 +40,13 @@ struct MainWindowView: View {
     @ObservedObject private var settings = SettingsStore.shared
     @SceneStorage("workspace.window-id") private var windowID = UUID().uuidString
     @State private var destination: ShellDestination = .conversations
-    @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
-    @State private var sidebarAutoCollapsed = false
+    /// Docked panels remember the user's choice; peeks are per window.
+    @AppStorage("hybrid.deck.open") private var deckOpen = true
+    @AppStorage("hybrid.lane.open") private var laneOpen = true
+    @State private var deckPeek = false
+    @State private var lanePeek = false
+    @State private var windowWidth: CGFloat = 1240
+    @State private var previewDeckClosed = false
     @State private var conversationTitle = "New chat"
     @State private var historySearch = ""
     @State private var searchFocusRevision = 0
@@ -59,109 +64,259 @@ struct MainWindowView: View {
         Binding(get: { destination == .devices }, set: { if $0 { requestRemoteAccess() } })
     }
 
+    // Breakpoints come from the parts (see HybridDesign.swift).
+    private var deckDocks: Bool { windowWidth >= Hy.Break.deckDocks }
+    private var laneDocks: Bool { windowWidth >= Hy.Break.laneDocks }
+    private var deckDocked: Bool { deckDocks && deckOpen && !previewDeckClosed }
+    private var deckShown: Bool { deckDocks ? deckDocked : deckPeek }
+    private var laneAvailable: Bool { destination == .conversations }
+    private var laneDocked: Bool { laneDocks && laneOpen && laneAvailable }
+    private var laneShown: Bool { laneDocks ? laneDocked : (lanePeek && laneAvailable) }
+    private var peekShown: Bool { (!deckDocks && deckPeek) || (!laneDocks && lanePeek && laneAvailable) }
+
+    /// The pill takes 40 % of the conversation column, between 160 and 360.
+    private var pillWidth: CGFloat {
+        var column = windowWidth - 16
+        if deckDocked { column -= Hy.Grid.deckWidth + 8 }
+        if laneDocked { column -= Hy.Grid.laneWidth + 8 }
+        return min(360, max(160, column * 0.4))
+    }
+
+    /// Colours resolve at draw time; a view whose inputs did not change is
+    /// not redrawn. Re-create the window's content when the theme changes so
+    /// every surface picks up the new accent or OLED black at once. The
+    /// destination and the composer draft live above this and survive.
+    private var themeKey: String {
+        let appearance = AppAppearance.resolved(saved: settings.appearance, override: DesignPreview.appearanceOverride)
+        return "\(appearance == .oled)-\(settings.accentPalette.rawValue)-\(settings.typeface.rawValue)-\(settings.textSize.rawValue)"
+    }
+
     var body: some View {
-        NavigationSplitView(columnVisibility: $sidebarVisibility) {
-            ShellSidebar(destination: $destination,
-                         historySearch: $historySearch,
-                         searchFocusRevision: searchFocusRevision,
-                         showRemoteAccess: remoteAccessBinding,
-                         onSettings: { destination = .settings(.general) },
-                         onOpenInNewWindow: { openWindow(id: "chat", value: $0) })
-                .navigationSplitViewColumnWidth(min: 200, ideal: 240, max: 320)
-        } detail: {
-            destinationContent
-        }
-        .navigationSplitViewStyle(.balanced)
-        .background(Theme.workspaceCanvas)
-        .navigationTitle(windowTitle)
-        .navigationSubtitle(workspaceSubtitle)
-        .toolbar {
-            // NavigationSplitView owns the single native sidebar toggle.
-            ToolbarItem(id: "workspace-palette", placement: .primaryAction) {
-                Button { showCommandPalette = true } label: {
-                    Label("Command palette", systemImage: "magnifyingglass")
-                }
-                .help("Command palette (⌘K)")
-                .accessibilityIdentifier("command-palette-toggle")
+        shell
+            .id(themeKey)
+            .background(Hy.bg)
+            .navigationTitle(windowTitle)
+            .toolbar(removing: .title)
+            .toolbarBackgroundVisibility(.hidden, for: .windowToolbar)
+            .toolbar { toolbarContent }
+            .focusedSceneValue(\.workspaceActions, actions)
+            .sheet(isPresented: $showRemoteAccessConsent) {
+                RemoteAccessConsentView(onCancel: { showRemoteAccessConsent = false }, onAllow: { clipboard, files in
+                    settings.remoteAccessConsentCompleted = true
+                    settings.remoteClipboardSharingEnabled = clipboard
+                    settings.remoteFileSharingEnabled = files
+                    settings.remoteSessionEnabled = true
+                    showRemoteAccessConsent = false
+                    destination = .devices
+                })
             }
-            ToolbarItem(id: "workspace-new", placement: .primaryAction) {
-                Button(action: newConversation) { Label("New chat", systemImage: "square.and.pencil") }
-                    .accessibilityIdentifier("new-conversation")
-                    .help("New chat (⌘N)")
+            .sheet(isPresented: $showReadiness) {
+                WelcomeReadinessView(isOnboarding: readinessIsOnboarding,
+                    onOpenWorkspace: { completeWelcome(); showReadiness = false; chooseWorkspace() },
+                    onOpenModelManager: { completeWelcome(); showReadiness = false; openModelsSettings() },
+                    onComplete: completeWelcome)
+                    .environmentObject(appState)
             }
-            ToolbarItem(id: "workspace-panels", placement: .primaryAction) {
-                Menu {
-                    ForEach([WorkspacePanel.browser, .changes, .simulator, .activity, .context, .diagnostics, .session]) { panel in
-                        Button { openPanel(panel) } label: { Label(panel.title, systemImage: panel.symbol) }
-                            .disabled(panel.needsProject && sessions.workspaceURL == nil)
+            .onChange(of: sessions.workspaceURL) { _, workspace in
+                dock.bind(windowID: windowID, workspace: workspace?.standardizedFileURL.path ?? "assistant")
+            }
+            .onChange(of: sessions.activeSessionID) { _, _ in
+                // Picking a chat from a floating deck puts the deck away.
+                if !deckDocks, deckPeek { withAnimation(Hy.Motion.glide) { deckPeek = false } }
+            }
+            .onChange(of: dock.panels) { old, new in
+                appState.isSimulatorPanelOpen = new.contains(.simulator)
+                if old.contains(.simulator), !new.contains(.simulator) { resources.simulator.stopStreaming() }
+            }
+            .task(id: sessions.activeSessionID) {
+                let id = sessions.activeSessionID
+                let title = await Task.detached(priority: .utility) {
+                    id.flatMap { SessionStore.shared.load(id: $0) }.map { SessionTitle.display(for: $0) } ?? "New chat"
+                }.value
+                if !Task.isCancelled { conversationTitle = title }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: .sessionTitleChanged)) { note in
+                if note.object as? UUID == sessions.activeSessionID, let title = note.userInfo?["title"] as? String { conversationTitle = title }
+            }
+            .onReceive(appNotifications, perform: handleAppNotification)
+            .onReceive(NotificationCenter.default.publisher(for: .focusChatSearch)) { _ in focusSearch() }
+            .onAppear {
+                composerStore.configureWindow(windowID)
+                composerStore.attach(controller: sessions, appState: appState)
+                dock.bind(windowID: windowID, workspace: sessions.workspaceURL?.standardizedFileURL.path ?? "assistant")
+                applyDesignPreview()
+                presentWelcomeIfNeeded()
+            }
+            .onDisappear { dock.flush(); composerStore.flushDraft() }
+            .environment(\.workspaceWindowID, windowID)
+    }
+
+    /// Deck | conversation | lane, 8 apart and 8 from the window edge. The
+    /// toolbar band floats over the top of all three.
+    private var shell: some View {
+        GeometryReader { outer in
+            let band = max(0, outer.safeAreaInsets.top - Hy.Grid.gutter)
+            ZStack(alignment: .topLeading) {
+                HStack(spacing: Hy.Grid.gutter) {
+                    if deckDocked {
+                        deck(topInset: band, floating: false)
+                            .frame(width: Hy.Grid.deckWidth)
+                            .transition(.move(edge: .leading).combined(with: .opacity))
                     }
-                    Divider()
-                    Button("Reset layout") { dock.reset() }
-                } label: { Label("Panels", systemImage: "rectangle.split.2x1") }
-                .help("Open a tool or arrange your workspace")
-                .accessibilityIdentifier("workspace-panels")
+                    VStack(spacing: 0) {
+                        Color.clear.frame(height: band)
+                        destinationContent
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    if laneDocked {
+                        // The lane starts under the toolbar band: the window's
+                        // trailing toolbar buttons sit closer to the edge than
+                        // the 8 pt panel inset and would overhang its corner.
+                        lane(topInset: 8, floating: false)
+                            .frame(width: Hy.Grid.laneWidth)
+                            .padding(.top, band)
+                            .transition(.move(edge: .trailing).combined(with: .opacity))
+                    }
+                }
+                .padding(Hy.Grid.gutter)
+
+                if peekShown {
+                    HyScrim(label: "Close panel", action: closePeeks)
+                        .transition(.opacity)
+                }
+                if !deckDocks && deckPeek {
+                    deck(topInset: band, floating: true)
+                        .frame(width: Hy.Grid.deckWidth)
+                        .frame(maxHeight: .infinity)
+                        .padding(Hy.Grid.gutter)
+                        .transition(.move(edge: .leading).combined(with: .opacity))
+                }
+                if !laneDocks && lanePeek && laneAvailable {
+                    lane(topInset: 8, floating: true)
+                        .frame(width: Hy.Grid.laneWidth)
+                        .frame(maxHeight: .infinity)
+                        .padding(.top, band)
+                        .padding(Hy.Grid.gutter)
+                        .frame(maxWidth: .infinity, alignment: .trailing)
+                        .transition(.move(edge: .trailing).combined(with: .opacity))
+                }
+                if showCommandPalette {
+                    HyScrim(label: "Close chat switcher") { showCommandPalette = false }
+                        .transition(.opacity)
+                    WorkspaceCommandPalette(actions: actions, onClose: { withAnimation(Hy.Motion.out(Hy.Motion.t3)) { showCommandPalette = false } })
+                        .environmentObject(appState)
+                        .frame(width: min(560, outer.size.width - 32))
+                        .padding(.top, outer.safeAreaInsets.top + 8)
+                        .frame(maxWidth: .infinity, alignment: .top)
+                        .transition(.scale(scale: 0.96, anchor: .top).combined(with: .opacity))
+                }
             }
-            ToolbarItem(id: "workspace-more", placement: .primaryAction) { moreActionsMenu }
-        }
-        .focusedSceneValue(\.workspaceActions, actions)
-        .sheet(isPresented: $showCommandPalette) {
-            WorkspaceCommandPalette(actions: actions, onClose: { showCommandPalette = false })
-                .environmentObject(appState)
-        }
-        .sheet(isPresented: $showRemoteAccessConsent) {
-            RemoteAccessConsentView(onCancel: { showRemoteAccessConsent = false }, onAllow: { clipboard, files in
-                settings.remoteAccessConsentCompleted = true
-                settings.remoteClipboardSharingEnabled = clipboard
-                settings.remoteFileSharingEnabled = files
-                settings.remoteSessionEnabled = true
-                showRemoteAccessConsent = false
-                destination = .devices
-            })
-        }
-        .sheet(isPresented: $showReadiness) {
-            WelcomeReadinessView(isOnboarding: readinessIsOnboarding,
-                onOpenWorkspace: { completeWelcome(); showReadiness = false; chooseWorkspace() },
-                onOpenModelManager: { completeWelcome(); showReadiness = false; openModelsSettings() },
-                onComplete: completeWelcome)
-                .environmentObject(appState)
-        }
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width in
-            if width < 760, sidebarVisibility != .detailOnly {
-                sidebarAutoCollapsed = true
-                sidebarVisibility = .detailOnly
-            } else if width >= 900, sidebarAutoCollapsed {
-                sidebarAutoCollapsed = false
-                sidebarVisibility = .all
+            .ignoresSafeArea(.container, edges: .top)
+            .onChange(of: outer.size.width, initial: true) { _, width in
+                windowWidth = width
+                if width >= Hy.Break.deckDocks { deckPeek = false }
+                if width >= Hy.Break.laneDocks { lanePeek = false }
+            }
+            .onKeyPress(.escape) {
+                guard peekShown else { return .ignored }
+                closePeeks()
+                return .handled
             }
         }
-        .onChange(of: sessions.workspaceURL) { _, workspace in
-            dock.bind(windowID: windowID, workspace: workspace?.standardizedFileURL.path ?? "assistant")
+    }
+
+    private func deck(topInset: CGFloat, floating: Bool) -> some View {
+        ShellSidebar(destination: $destination,
+                     historySearch: $historySearch,
+                     searchFocusRevision: searchFocusRevision,
+                     showRemoteAccess: remoteAccessBinding,
+                     topInset: topInset,
+                     onSettings: { destination = .settings(.general) },
+                     onModels: openModelsSettings,
+                     onOpenInNewWindow: { openWindow(id: "chat", value: $0) })
+            .hyPanel(radius: 16, floating: floating)
+    }
+
+    private func lane(topInset: CGFloat, floating: Bool) -> some View {
+        HyAgentLane(sessions: sessions, topInset: topInset,
+                    onReview: { lanePeek = false; openPanel(.changes) },
+                    onClose: floating ? { withAnimation(Hy.Motion.glide) { lanePeek = false } } : nil)
+            .hyPanel(radius: 16, floating: floating)
+    }
+
+    @ToolbarContentBuilder
+    private var toolbarContent: some ToolbarContent {
+        ToolbarItemGroup(placement: .navigation) {
+            Button(action: toggleDeck) {
+                Label {
+                    Text(deckShown ? "Hide chats" : "Show chats")
+                } icon: {
+                    // A chat that works while the deck is hidden marks the
+                    // button with a breathing accent dot.
+                    Image(systemName: "rectangle.stack")
+                        .overlay(alignment: .topTrailing) {
+                            if sessions.isRunning && !deckShown {
+                                HyLiveDot(size: 7).offset(x: 4, y: -3)
+                            }
+                        }
+                }
+            }
+            .help(deckShown ? "Hide chats" : "Show chats")
+            .accessibilityIdentifier("toggle-chats")
+            Button(action: newConversation) { Label("New chat", systemImage: "plus") }
+                .help("New chat (⌘N)")
+                .accessibilityIdentifier("new-conversation")
         }
-        .onChange(of: dock.panels) { old, new in
-            appState.isSimulatorPanelOpen = new.contains(.simulator)
-            if old.contains(.simulator), !new.contains(.simulator) { resources.simulator.stopStreaming() }
+        ToolbarItem(placement: .principal) {
+            // The toolbar centres its principal item on the window; the pill
+            // belongs over the conversation, so it sits off-centre inside a
+            // wider item by half the difference of the docked panels.
+            let shift = ((deckDocked ? Hy.Grid.deckWidth + 8 : 0) - (laneDocked ? Hy.Grid.laneWidth + 8 : 0)) / 2
+            HStack(spacing: 0) {
+                if shift > 0 { Color.clear.frame(width: shift * 2) }
+                HyTitlePill(title: windowTitle, live: sessions.isRunning,
+                            compact: windowWidth < Hy.Break.compact, themeKey: themeKey) {
+                    withAnimation(Hy.Motion.spring) { showCommandPalette = true }
+                }
+                .frame(width: pillWidth)
+                if shift < 0 { Color.clear.frame(width: -shift * 2) }
+            }
+            .animation(Hy.Motion.glide, value: shift)
         }
-        .task(id: sessions.activeSessionID) {
-            let id = sessions.activeSessionID
-            let title = await Task.detached(priority: .utility) {
-                id.flatMap { SessionStore.shared.load(id: $0) }.map { SessionTitle.display(for: $0) } ?? "New chat"
-            }.value
-            if !Task.isCancelled { conversationTitle = title }
+        .hySharedBackgroundHidden()
+        ToolbarItemGroup(placement: .primaryAction) {
+            Button { togglePanel(.browser) } label: { Label("Browser", systemImage: "safari") }
+                .help("Browser")
+            Button { togglePanel(.simulator) } label: { Label("Simulator", systemImage: "iphone") }
+                .help("Simulator")
+            Button(action: toggleLane) { Label(laneShown ? "Hide agent lane" : "Show agent lane", systemImage: "sidebar.right") }
+                .help(laneShown ? "Hide the agent lane" : "Show the agent lane")
+                .disabled(!laneAvailable)
+                .accessibilityIdentifier("toggle-lane")
+            moreActionsMenu
         }
-        .onReceive(NotificationCenter.default.publisher(for: .sessionTitleChanged)) { note in
-            if note.object as? UUID == sessions.activeSessionID, let title = note.userInfo?["title"] as? String { conversationTitle = title }
+    }
+
+    private func toggleDeck() {
+        withAnimation(Hy.Motion.glide) {
+            if deckDocks {
+                if previewDeckClosed { previewDeckClosed = false } else { deckOpen.toggle() }
+            } else {
+                deckPeek.toggle()
+                lanePeek = false
+            }
         }
-        .onReceive(appNotifications, perform: handleAppNotification)
-        .onReceive(NotificationCenter.default.publisher(for: .focusChatSearch)) { _ in focusSearch() }
-        .onAppear {
-            composerStore.configureWindow(windowID)
-            composerStore.attach(controller: sessions, appState: appState)
-            dock.bind(windowID: windowID, workspace: sessions.workspaceURL?.standardizedFileURL.path ?? "assistant")
-            applyDesignPreview()
-            presentWelcomeIfNeeded()
+    }
+
+    private func toggleLane() {
+        withAnimation(Hy.Motion.glide) {
+            if laneDocks { laneOpen.toggle() } else { lanePeek.toggle(); deckPeek = false }
         }
-        .onDisappear { dock.flush(); composerStore.flushDraft() }
-        .environment(\.workspaceWindowID, windowID)
+    }
+
+    private func closePeeks() {
+        withAnimation(Hy.Motion.glide) { deckPeek = false; lanePeek = false }
     }
 
     @ViewBuilder
@@ -251,7 +406,9 @@ struct MainWindowView: View {
 
     private func focusSearch() {
         destination = .conversations
-        sidebarVisibility = .all
+        withAnimation(Hy.Motion.glide) {
+            if deckDocks { deckOpen = true; previewDeckClosed = false } else { deckPeek = true }
+        }
         searchFocusRevision += 1
     }
 
@@ -269,6 +426,14 @@ struct MainWindowView: View {
     private var moreActionsMenu: some View {
         Menu {
             Button("Open project…", systemImage: "folder") { chooseWorkspace() }
+            Menu("Panels", systemImage: "rectangle.split.2x1") {
+                ForEach([WorkspacePanel.changes, .activity, .context, .diagnostics, .session]) { panel in
+                    Button { openPanel(panel) } label: { Label(panel.title, systemImage: panel.symbol) }
+                        .disabled(panel.needsProject && sessions.workspaceURL == nil)
+                }
+                Divider()
+                Button("Reset layout") { dock.reset() }
+            }
             Button("Models & connections…", systemImage: "cpu") { openModelsSettings() }
             Divider()
             Button("Git status", systemImage: "circle.dashed") { sessions.gitStatus() }.disabled(sessions.workspaceURL == nil)
@@ -355,7 +520,7 @@ struct MainWindowView: View {
         // cannot be reached from a launch argument otherwise.
         let args = ProcessInfo.processInfo.arguments
         if args.contains("--design-inspector") { dock.open(.session) }
-        if args.contains("--design-sidebar-collapsed") { sidebarVisibility = .detailOnly }
+        if args.contains("--design-sidebar-collapsed") { previewDeckClosed = true }
         DispatchQueue.main.async {
             // Design captures must not inherit a restored in-app destination.
             // Reset every mutually exclusive workspace before selecting the

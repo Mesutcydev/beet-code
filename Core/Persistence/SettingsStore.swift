@@ -186,7 +186,7 @@ final class SettingsStore: ObservableObject {
             DefaultsKeys.planMode: false,
             DefaultsKeys.agentMode: AgentMode.auto.rawValue,
             DefaultsKeys.appearance: AppAppearance.system.rawValue,
-            DefaultsKeys.accentPalette: AccentPalette.beetRed.rawValue,
+            DefaultsKeys.accentPalette: AccentPalette.system.rawValue,
             DefaultsKeys.textSize: AppTextSize.comfortable.rawValue,
             // The registered default MUST match the getter's fallback: a
             // registered default is returned by string(forKey:) as a VALUE
@@ -232,6 +232,18 @@ final class SettingsStore: ObservableObject {
         if defaults.object(forKey: DefaultsKeys.reasoningVisibilityMigration) == nil {
             defaults.set(true, forKey: DefaultsKeys.showReasoning)
             defaults.set(true, forKey: DefaultsKeys.reasoningVisibilityMigration)
+        }
+
+        // The hybrid design has one system accent. Earlier builds stored Beet
+        // or Graphite as an implicit default; move those to System once and
+        // keep any other palette the user picked.
+        if defaults.object(forKey: "hybrid.accent-default.v1") == nil {
+            let stored = defaults.string(forKey: DefaultsKeys.accentPalette)
+            if stored == nil || stored == AccentPalette.beetRed.rawValue
+                || stored == AccentPalette.graphite.rawValue {
+                defaults.set(AccentPalette.system.rawValue, forKey: DefaultsKeys.accentPalette)
+            }
+            defaults.set(true, forKey: "hybrid.accent-default.v1")
         }
 
         // A previous build could leave Beet as the saved launch appearance.
@@ -284,7 +296,7 @@ final class SettingsStore: ObservableObject {
     var accentPalette: AccentPalette {
         get {
             AccentPalette(rawValue: defaults.string(forKey: DefaultsKeys.accentPalette)
-                ?? AccentPalette.beetRed.rawValue) ?? .beetRed
+                ?? AccentPalette.system.rawValue) ?? .system
         }
         set {
             defaults.set(newValue.rawValue, forKey: DefaultsKeys.accentPalette)

@@ -66,31 +66,25 @@ struct SidebarView: View {
                 onRemoveQueuedTask: { appState.removeQueuedTask($0) },
                 onClose: onClose
             )
-            List {
-                if sidebarTab == .sessions {
-                    ownSections
-                } else {
-                    importedSections
+            // A plain lazy stack, not a sidebar List: the list added its own
+            // row inset, so the cards' text started 16 pt right of the search
+            // field and the group labels. Every row now shares the deck's
+            // 12 pt text edge.
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 2) {
+                    if sidebarTab == .sessions {
+                        ownSections
+                    } else {
+                        importedSections
+                    }
                 }
+                .padding(.bottom, 8)
             }
-            // The system sidebar list: NavigationSplitView owns the column's
-            // material, so the list draws native rows, selection, and inset
-            // grouping on top of it rather than a painted surface of its own.
-            .listStyle(.sidebar)
-            // The column's own surface (Theme.navigation*) is the material
-            // here. A sidebar list paints a second, flatter slab over it, so
-            // the list runs transparent and the column reads as one plane.
-            .scrollContentBackground(.hidden)
+            .scrollIndicators(.automatic)
             // Scoped to the list itself: an identifier on the whole sidebar
             // propagates into every descendant and stomps their own — the
             // search field arrived as "conversation-browser" in the AX tree.
             .accessibilityIdentifier("conversation-browser")
-            // Keep the last history row above the fixed navigation tools. A
-            // sibling footer lets AppKit's scroll view draw underneath it,
-            // which clipped the final message count in the drawer.
-            .safeAreaInset(edge: .bottom, spacing: 0) {
-                sidebarFooter
-            }
         }
         // Selection IS the restore: picking a tagged row switches to that
         // session (and reports why when it can't — no more silent no-ops).
@@ -122,6 +116,11 @@ struct SidebarView: View {
         .onChange(of: sessions.isRunning) { _, running in
             guard !running else { return }
             Task { await reloadSessions() }
+        }
+        // A chat opened from ⌘K, a notification or another window is
+        // highlighted here too. selectSession ignores the active id.
+        .onChange(of: sessions.activeSessionID) { _, id in
+            if selectedSessionID != id { selectedSessionID = id }
         }
         .onReceive(NotificationCenter.default.publisher(for: .sessionTitleChanged)) { _ in
             Task { await reloadSessions() }
@@ -247,53 +246,23 @@ struct SidebarView: View {
             }
         }
 
-        if sessions.workspaceURL != nil {
+        if sessions.workspaceURL != nil, let output = sessions.gitOutput {
             Section {
-                // A command row, not a call to action: transparent at rest,
-                // surface only on hover, so the accent stays for selection.
-                Button(action: startNewChatInProject) {
-                    HStack(spacing: 6) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 11, weight: .semibold))
-                            .foregroundStyle(Theme.accentText)
-                            .frame(width: SidebarMetrics.iconWidth, alignment: .leading)
-                        Text("New chat")
-                            .font(.app(size: 12.5, weight: .medium))
-                            .foregroundStyle(Theme.textPrimary)
-                            .lineLimit(1)
-                        Spacer(minLength: 0)
-                    }
-                    .padding(.horizontal, SidebarMetrics.rowPadding)
-                    .frame(maxWidth: .infinity,
-                           minHeight: SidebarMetrics.commandRowHeight,
-                           alignment: .leading)
-                    .contentShape(Rectangle())
+                ScrollView {
+                    Text(output)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundStyle(Hy.text2)
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        .textSelection(.enabled)
                 }
-                .buttonStyle(SidebarCommandRowStyle())
-                .help("Start a new chat in this project")
-                .accessibilityLabel("New chat in \(sessions.workspaceURL?.lastPathComponent ?? "project")")
-                .listRowInsets(EdgeInsets(top: 1, leading: SidebarMetrics.inset,
-                                          bottom: 1, trailing: SidebarMetrics.inset))
+                .frame(maxHeight: 120)
+                .padding(8)
+                .background(Hy.well, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+                .listRowInsets(EdgeInsets(top: 4, leading: 0, bottom: 4, trailing: 0))
                 .listRowBackground(Color.clear)
                 .listRowSeparator(.hidden)
-
-                if let output = sessions.gitOutput {
-                    ScrollView {
-                        Text(output)
-                            .font(.caption2.monospaced())
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                            .textSelection(.enabled)
-                    }
-                    .frame(maxHeight: 120)
-                    .padding(6)
-                    .background(Theme.surfaceInset, in: RoundedRectangle(cornerRadius: Radius.sm, style: .continuous))
-                }
             } header: {
-                SidebarGroupHeader(
-                    icon: "folder.fill",
-                    appIcon: sessions.workspaceURL.flatMap { AppIconLookup.workspace($0.path) },
-                    name: sessions.workspaceURL?.lastPathComponent ?? "Project",
-                    count: nil)
+                Text("Git status").hyLabel().padding(.leading, 12)
             }
         }
 
@@ -317,21 +286,11 @@ struct SidebarView: View {
                         sessionRow(record, subtitle: workspaceSubtitle(for: record))
                     }
                 } header: {
-                    // A tiny organisational label on the conversation text
-                    // axis, with a hairline running out to the drawer edge.
-                    HStack(spacing: 6) {
-                        Text(section.title.uppercased())
-                            .font(.appUI(size: SidebarMetrics.sectionHeaderText, weight: .medium))
-                            .tracking(SidebarMetrics.sectionHeaderTracking)
-                            .foregroundStyle(Instrument.engraved)
-                        Rectangle()
-                            .fill(Instrument.seam.opacity(0.35))
-                            .frame(height: 0.75)
-                    }
-                    .frame(height: SidebarMetrics.sectionHeaderHeight, alignment: .bottom)
-                    .padding(.leading, SidebarMetrics.rowPadding)
-                    .padding(.top, 5)
-                    .padding(.bottom, 1)
+                    Text(section.title)
+                        .hyLabel()
+                        .padding(.leading, 12)
+                        .padding(.top, 8)
+                        .padding(.bottom, 2)
                 }
             }
         } else {
@@ -1082,6 +1041,7 @@ struct SidebarView: View {
                         .init(role: .assistant, content: "Preview conversation", toolName: nil, timestamp: now)
                     ], checkpoints: [])
             }
+            RecentChatIndex.shared.update(from: recentSessions)
             return
         }
         // More than the visible ten: the Imported tab browses the same cache.
@@ -1094,6 +1054,7 @@ struct SidebarView: View {
         needsKeychainUnlock = SessionCrypto.needsInteractiveUnlock
         pinnedSessionIDs = Set(AppPreferencesStore.shared.current.pinnedSessionIDs)
         recentSessions = loaded
+        RecentChatIndex.shared.update(from: loaded.filter { $0.source == .app })
         // Keep the highlight honest: the controller owns the active session;
         // a restore (or a run) elsewhere should show up here too.
         if sessions.activeSessionID == nil {
@@ -1285,98 +1246,92 @@ struct SessionHistoryRow: View {
         return parts.joined(separator: " · ")
     }
 
+    /// The last thing said in the chat, flattened to one line.
+    private var preview: String {
+        guard let message = record.messages.last(where: { $0.role == .assistant || $0.role == .user }) else {
+            return "\(record.messages.count) messages"
+        }
+        let flat = message.content.prefix(240)
+            .replacingOccurrences(of: "\n", with: " ")
+            .replacingOccurrences(of: "`", with: "")
+            .replacingOccurrences(of: "**", with: "")
+            .replacingOccurrences(of: "#", with: "")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return flat.isEmpty ? "\(record.messages.count) messages" : flat
+    }
+
+    private var meta: String {
+        if let statusTitle, !statusLive { return statusTitle }
+        return SessionTitle.compactAge(record.updatedAt)
+    }
+
+    /// Spotlight's chat card: title, a live dot while it works, the age, and
+    /// one line of the latest message. Chosen = accent wash, OLED = outline.
     var body: some View {
         Button(action: onSelect) {
-            HStack(spacing: 8) {
-                // Status lamp seated in its bore on the row's leading edge —
-                // the same readout language as the composer's endcap.
-                InstrumentLamp(color: statusColor, bore: 9, live: statusLive)
-
-                VStack(alignment: .leading, spacing: 1) {
+            VStack(alignment: .leading, spacing: 0) {
+                HStack(spacing: 8) {
                     Text(SessionTitle.display(for: record))
-                        .font(.appUI(size: 12.5, weight: selected ? .semibold : .regular))
-                        .foregroundStyle(workspaceAvailable
-                                         ? Instrument.ink : Instrument.inkSecondary)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(workspaceAvailable ? Hy.text : Hy.text3)
                         .lineLimit(1)
                         .truncationMode(.tail)
-
-                    // Engraved micro metadata: message count and age on their
-                    // own baseline, never competing with the title.
-                    Text(metadataLine.uppercased())
-                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                        .tracking(1.1)
-                        .foregroundStyle(Instrument.engraved)
-                        .lineLimit(1)
-                        .truncationMode(.tail)
-                }
-
-                Spacer(minLength: 4)
-
-                // Reserved trailing slot: pin and the ellipsis that appears on
-                // hover/focus. Space is always reserved so titles never reflow.
-                HStack(spacing: 5) {
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     if pinned {
                         Image(systemName: "pin.fill")
                             .font(.system(size: 9, weight: .medium))
-                            .foregroundStyle(Instrument.inkSecondary)
+                            .foregroundStyle(Hy.text3)
                             .accessibilityLabel("Pinned")
                     }
-                    Menu {
-                        rowMenu
-                    } label: {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: SidebarMetrics.rowActionIcon, weight: .medium))
-                            .foregroundStyle(Instrument.inkSecondary)
-                            .frame(width: SidebarMetrics.rowActionHit,
-                                   height: SidebarMetrics.rowActionHit)
-                            .contentShape(Rectangle())
+                    if statusLive { HyLiveDot() }
+                    if isHovered || actionsFocused {
+                        Menu { rowMenu } label: {
+                            Image(systemName: "ellipsis")
+                                .font(.system(size: 12, weight: .medium))
+                                .foregroundStyle(Hy.text2)
+                                .frame(width: 20, height: 20)
+                                .contentShape(Rectangle())
+                        }
+                        .menuStyle(.borderlessButton)
+                        .menuIndicator(.hidden)
+                        .fixedSize()
+                        .focused($actionsFocused)
+                        .accessibilityLabel("Conversation actions")
+                    } else {
+                        Text(meta)
+                            .font(.system(size: 11))
+                            .foregroundStyle(statusTitle != nil && !statusLive ? statusColor : Hy.text3)
+                            .lineLimit(1)
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
-                    .focused($actionsFocused)
-                    .opacity(isHovered || selected || actionsFocused ? 1 : 0)
-                    .accessibilityLabel("Conversation actions")
                 }
-                .frame(width: SidebarMetrics.rowActionSlot, alignment: .trailing)
+                .frame(minHeight: 20)
+                Text(preview)
+                    .font(.system(size: 13))
+                    .foregroundStyle(Hy.text2)
+                    .lineLimit(1)
+                    .truncationMode(.tail)
+                    .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.horizontal, SidebarMetrics.rowPadding)
-            .frame(minHeight: 38)
-            // One row component: rest is bare deck, hover is a whisper of
-            // surface, selection is a shallow latched cavity plus the single
-            // accent edge — the row has gone INTO the panel.
+            .padding(.horizontal, 12)
+            .padding(.vertical, 8)
             .background(
-                selected ? Instrument.recessFill
-                    : isHovered ? Theme.libraryRowHover : Color.clear,
-                in: RoundedRectangle(cornerRadius: SidebarMetrics.selectionRadius,
-                                     style: .continuous))
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .fill(selected ? (Hy.oled ? Color.clear : Hy.accentWash)
+                          : isHovered ? Hy.hover : Color.clear))
             .overlay(
-                RoundedRectangle(cornerRadius: SidebarMetrics.selectionRadius,
-                                 style: .continuous)
-                    .strokeBorder(selected ? Instrument.seam.opacity(0.7) : Color.clear,
-                                  lineWidth: 1))
-            .overlay(alignment: .leading) {
-                if selected {
-                    Capsule()
-                        .fill(TERail.accent)
-                        .frame(width: 2, height: 16)
-                        .padding(.leading, 1)
-                }
-            }
-            .contentShape(RoundedRectangle(cornerRadius: SidebarMetrics.selectionRadius,
-                                           style: .continuous))
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
+                    .strokeBorder(selected && Hy.oled ? Hy.accent.opacity(0.7) : Color.clear, lineWidth: 1))
+            .contentShape(RoundedRectangle(cornerRadius: 6, style: .continuous))
         }
         .buttonStyle(.plain)
-        // Hover and selection ease in; the whole row never scales or bounces.
-        .animation(.easeOut(duration: 0.12), value: isHovered)
-        .animation(.easeOut(duration: 0.15), value: selected)
+        .animation(Hy.Motion.hover, value: isHovered)
+        .animation(Hy.Motion.out(Hy.Motion.t3), value: selected)
         .onHover { isHovered = $0 }
         .accessibilityAddTraits(selected ? .isSelected : [])
         .contextMenu {
             rowMenu
         }
-        .listRowInsets(EdgeInsets(top: 0.5, leading: SidebarMetrics.inset,
-                                  bottom: 0.5, trailing: SidebarMetrics.inset))
+        .listRowInsets(EdgeInsets(top: 1, leading: 0, bottom: 1, trailing: 0))
         .listRowBackground(Color.clear)
         .listRowSeparator(.hidden)
         .disabled(!workspaceAvailable)
@@ -1435,9 +1390,8 @@ struct SidebarHeaderView: View {
                     .padding(.top, 6)
             }
         }
-        .padding(.horizontal, SidebarMetrics.inset)
-        .padding(.top, 6)
-        .padding(.bottom, 6)
+        .padding(.top, 0)
+        .padding(.bottom, 4)
         .background(Color.clear)
         .onExitCommand {
             if !historySearch.isEmpty {
@@ -1483,7 +1437,7 @@ struct SidebarHeaderView: View {
     /// its title in a dimmed style, which made the project row the quietest
     /// text in the column (~40 % ink, measured).
     private var workspaceSelector: some View {
-        HStack(spacing: 8) {
+        HStack(spacing: 4) {
             Menu {
                 Button("New chat", action: onNewChat)
                 Button("Open project…", action: onChooseWorkspace)
@@ -1493,15 +1447,38 @@ struct SidebarHeaderView: View {
                 Button("Import task bundle…", action: onImportTaskBundle).disabled(isImportingBundle)
                 Button("Refresh history", action: onRefresh)
             } label: {
-                Label(workspaceURL?.lastPathComponent ?? "Recent chats", systemImage: workspaceURL == nil ? "clock" : "folder")
-                    .font(.system(size: 12)).lineLimit(1)
-            }.menuStyle(.borderlessButton)
+                HStack(spacing: 4) {
+                    Image(systemName: workspaceURL == nil ? "clock" : "folder")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Hy.text3)
+                    Text(workspaceURL?.lastPathComponent ?? "Recent chats")
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(Hy.text)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Image(systemName: "chevron.down")
+                        .font(.system(size: 9, weight: .semibold))
+                        .foregroundStyle(Hy.text3)
+                }
+                .padding(.horizontal, 12)
+                .frame(height: 32)
+                .contentShape(Rectangle())
+            }
+            .menuStyle(.button)
+            .buttonStyle(.plain)
+            .menuIndicator(.hidden)
+            .fixedSize()
+            .help("Project and history")
             Spacer(minLength: 4)
             Button { onSelectTab(sidebarTab == .imported ? .sessions : .imported) } label: {
-                Image(systemName: "line.3.horizontal.decrease").frame(width: 24, height: 28)
-            }.buttonStyle(.plain).help("Show imported conversations")
-                .accessibilityLabel(sidebarTab == .imported ? "Show recent chats" : "Show imported conversations")
-        }.padding(.horizontal, 6).frame(height: 32)
+                Image(systemName: sidebarTab == .imported
+                      ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease")
+            }
+            .buttonStyle(HyIconButtonStyle(size: 28, radius: 8, isOn: sidebarTab == .imported))
+            .help(sidebarTab == .imported ? "Show your chats" : "Show imported conversations")
+            .accessibilityLabel(sidebarTab == .imported ? "Show recent chats" : "Show imported conversations")
+        }
+        .frame(height: 32)
     }
 
     /// Imported conversations live behind a compact filter toggle (the

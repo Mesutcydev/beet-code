@@ -33,7 +33,7 @@ struct DetachedChatWindow: View {
                 Theme.workspaceCanvas
             }
         }
-        .frame(minWidth: 520, minHeight: 480)
+        .frame(minWidth: 600, minHeight: 480)
         .background(Theme.workspaceCanvas)
         .navigationTitle(title)
         .task {

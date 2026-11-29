@@ -12,6 +12,8 @@ import Foundation
 /// Foundation-only (no SwiftUI) so the CLI target can compile this file;
 /// the SwiftUI swatch extension lives in App/Theme.swift.
 enum AccentPalette: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// Follows the macOS accent colour (blue #0A84FF unless the user changed it).
+    case system
     case graphite
     case beetRed
     case rose
@@ -23,7 +25,7 @@ enum AccentPalette: String, CaseIterable, Codable, Identifiable, Sendable {
 
     /// Explicit order — this is the swatch order in Settings, not source order.
     static let allCases: [AccentPalette] = [
-        .graphite, .beetRed, .rose, .amber, .forest, .ocean, .indigo, .violet,
+        .system, .graphite, .beetRed, .rose, .amber, .forest, .ocean, .indigo, .violet,
     ]
 
     var id: String { rawValue }
@@ -37,6 +39,7 @@ enum AccentPalette: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var label: String {
         switch self {
+        case .system: "System"
         case .graphite: "Graphite"
         case .beetRed: "Beet"
         case .rose: "Rose"
@@ -50,6 +53,9 @@ enum AccentPalette: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var hexes: Hexes {
         switch self {
+        case .system:
+            Hexes(accentLight: 0x007AFF, accentDark: 0x0A84FF,
+                  brightLight: 0x0062CC, brightDark: 0x409CFF)
         case .graphite:
             Hexes(accentLight: 0x303030, accentDark: 0x686868,
                   brightLight: 0x505050, brightDark: 0x888888)

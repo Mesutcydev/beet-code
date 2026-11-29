@@ -28,25 +28,44 @@ struct ChatView: View {
             && !hasPendingGate
     }
 
+    @State private var paneHeight: CGFloat = 700
+    @State private var dockHeight: CGFloat = 160
+
+    private var compact: Bool { paneWidth < Hy.Break.compact }
+    private var short: Bool { paneHeight < Hy.Break.short - Hy.Grid.band }
+    private var gutter: CGFloat { compact ? 16 : 24 }
+
+    /// Spotlight's start screen glides into Theater's docked composer: the
+    /// composer sits 96 below the middle while the chat is empty and settles
+    /// 12 above the bottom once it isn't.
     var body: some View {
-        VStack(spacing: 0) {
-            if controller.workspaceTrustNeeded { workspaceTrustBanner }
+        ZStack(alignment: .bottom) {
             if isEmptyConversation {
-                ScrollView {
-                    WelcomeIdentityView(status: homeStatus, statusTint: homeStatusTint, statusIsLive: homeStatusIsLive)
-                    DelegatedWorkSection(originatingSessionID: controller.activeSessionID)
-                        .padding(.horizontal, 20)
-                }
-            } else { transcript }
+                home
+                    .transition(.asymmetric(insertion: .hyDepth,
+                                            removal: .opacity.combined(with: .offset(y: -24)).combined(with: .scale(scale: 0.96))))
+            } else {
+                transcript
+                    .id(controller.activeSessionID)
+                    .transition(.hyDepth)
+            }
+            composerDock
         }
-        .safeAreaInset(edge: .bottom, spacing: 0) { bottomDock(workspaceWidth: paneWidth) }
+        .overlay(alignment: .top) {
+            if controller.workspaceTrustNeeded { workspaceTrustBanner.padding(.horizontal, gutter) }
+        }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { paneWidth = $0 }
+        .onGeometryChange(for: CGSize.self) { $0.size } action: { size in
+            paneWidth = size.width
+            paneHeight = size.height
+        }
         // Keep an opaque themed backing at this boundary. During a streamed
         // answer SwiftUI can briefly re-measure the ScrollView while the
         // transcript grows; a transparent root exposes the native window's
         // white backing for a frame and reads as a full-screen flash.
-        .background(Theme.workspaceCanvas)
+        .background(Hy.bg)
+        .animation(Hy.Motion.glide, value: isEmptyConversation)
+        .animation(Hy.Motion.out(Hy.Motion.t5), value: controller.activeSessionID)
         .task {
             composerStore.attach(controller: controller, appState: appState)
         }
@@ -72,22 +91,71 @@ struct ChatView: View {
         }
     }
 
-    /// The middle of the device: transcript above, then the suggestion row
-    /// (welcome only) and the writing well, both running nearly edge to edge
-    /// so the middle reads as one continuous surface.
-    private func bottomDock(workspaceWidth: CGFloat) -> some View {
-        VStack(spacing: 10) {
-            if isEmptyConversation && settings.showHomeSuggestions {
-                SuggestionRow(store: composerStore, availableWidth: workspaceWidth)
-                    .frame(width: min(ContentColumn.maxWidth, max(0, workspaceWidth - 32)))
+    /// The hero rests 112 above the middle; short windows drop its subtitle.
+    private var home: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 16)
+            HyHomeHero(compact: compact, short: short,
+                       needsModel: !homeStatusIsLive,
+                       status: homeStatus,
+                       workspace: controller.workspaceURL?.lastPathComponent)
+            Spacer().frame(height: max(0, paneHeight / 2 + (short ? 96 : 112)))
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .overlay(alignment: .bottom) {
+            if !short {
+                DelegatedWorkSection(originatingSessionID: controller.activeSessionID)
+                    .frame(maxWidth: Hy.Grid.column)
+                    .padding(.horizontal, gutter)
+                    .padding(.bottom, 16)
+            }
+        }
+    }
+
+    private var homeBottom: CGFloat {
+        max(12, paneHeight / 2 - (short ? 112 : 96))
+    }
+
+    /// Gate, queue, composer and hint in one 640 column. On the start screen
+    /// the suggestions hang 8 below it.
+    private var composerDock: some View {
+        VStack(spacing: 8) {
+            if hasPendingGate && !isEmptyConversation {
+                ScrollView {
+                    pendingGate
+                }
+                .scrollIndicators(.automatic)
+                .frame(maxHeight: min(420, paneHeight * 0.45))
+                .fixedSize(horizontal: false, vertical: true)
+                .transition(.hyRise)
             }
             ChatInputWell(store: composerStore)
-                .frame(width: min(ContentColumn.maxWidth, max(0, workspaceWidth - 32)))
         }
+        .frame(maxWidth: Hy.Grid.column)
+        .overlay(alignment: .top) {
+            if isEmptyConversation && settings.showHomeSuggestions && !short {
+                SuggestionRow(store: composerStore, availableWidth: min(Hy.Grid.column, paneWidth - gutter * 2))
+                    .offset(y: dockHeight + 8)
+                    .transition(.opacity.combined(with: .offset(y: 12)))
+            }
+        }
+        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { dockHeight = $0 }
+        .padding(.horizontal, gutter)
         .frame(maxWidth: .infinity)
-        .padding(.top, 8)
-        .padding(.bottom, 16)
-        .background(Theme.workspaceCanvas)
+        .padding(.bottom, isEmptyConversation ? homeBottom : 12)
+        .background(alignment: .bottom) {
+            if !isEmptyConversation {
+                // The transcript fades out over 24 pt above the dock and is
+                // covered behind it, so text never shows around the cards.
+                LinearGradient(stops: [.init(color: Hy.bg.opacity(0), location: 0),
+                                       .init(color: Hy.bg, location: 24 / max(48, dockHeight + 36))],
+                               startPoint: .top, endPoint: .bottom)
+                    .frame(height: dockHeight + 36)
+                    .padding(.horizontal, -gutter)
+                    .allowsHitTesting(false)
+            }
+        }
+        .animation(Hy.Motion.spring, value: hasPendingGate)
     }
 
     private var workspaceTrustBanner: some View {
@@ -157,13 +225,16 @@ struct ChatView: View {
     private var transcript: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(alignment: .leading, spacing: 24) {
+                LazyVStack(alignment: .leading, spacing: 32) {
                     if controller.transcript.isEmpty && controller.streamingText.isEmpty && !hasPendingGate {
                         TranscriptRuleLabel(text: "Waiting for the first message")
                     }
-                    ForEach(cachedRows) { row in
-                        rowView(row)
-                            .id(row.id)
+                    ForEach(Array(cachedRows.enumerated()), id: \.element.id) { index, row in
+                        HyAgedRow(age: cachedRows.count - 1 - index) {
+                            rowView(row)
+                        }
+                        .id(row.id)
+                        .transition(.hyRise)
                     }
                     if !controller.livePlan.isEmpty {
                         LivePlanCard(tasks: controller.livePlan)
@@ -179,7 +250,6 @@ struct ChatView: View {
                         ReasoningIndicator()
                     }
                     DelegatedWorkSection(originatingSessionID: controller.activeSessionID)
-                    if hasPendingGate { pendingGate }
                     if let finish = controller.finishReason {
                         FinishBanner(
                             reason: finish,
@@ -188,21 +258,26 @@ struct ChatView: View {
                             onNewChat: controller.newSession,
                             onDismiss: controller.dismissFinish)
                     }
-                    Color.clear.frame(height: 8).id("bottom")
+                    // The scroll target carries the dock's height, so "latest"
+                    // lands the last row just above the composer, not under it.
+                    Color.clear.frame(height: dockHeight + 24).id("bottom")
                 }
                 // Centered content column: readable on ultra-wide windows,
                 // but wide enough that ordinary windows aren't left with
                 // dead space on both sides of the conversation.
-                .frame(maxWidth: ContentColumn.maxWidth, alignment: .leading)
+                .frame(maxWidth: Hy.Grid.column, alignment: .leading)
                 .frame(maxWidth: .infinity)
-                .padding(.horizontal, 20)
-                .padding(.top, 30)
-                .padding(.bottom, 20)
-                // A short conversation rests just above the writing well
-                // instead of stranding itself at the top of a tall page.
-
+                .padding(.horizontal, gutter)
+                .padding(.top, 24)
             }
-            .background(Theme.workspaceCanvas)
+            .background(Hy.bg)
+            // Text fades out over the top 24 pt instead of hitting the bar.
+            .mask {
+                VStack(spacing: 0) {
+                    LinearGradient(colors: [.clear, .black], startPoint: .top, endPoint: .bottom).frame(height: 24)
+                    Rectangle()
+                }
+            }
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.top, for: .alignment)
             .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
@@ -244,13 +319,24 @@ struct ChatView: View {
                 requestScroll(proxy)
             }
             .onChange(of: controller.transcript) { _, transcript in
-                cachedRows = Self.makeDisplayRows(transcript)
+                let rows = Self.makeDisplayRows(transcript)
+                if rows.count > cachedRows.count, !reduceMotion {
+                    withAnimation(Hy.Motion.out(Hy.Motion.t5)) { cachedRows = rows }
+                } else {
+                    cachedRows = rows
+                }
                 guard followsLatest else { return }
                 requestScroll(proxy, animated: true)
             }
             .onChange(of: controller.streamingText) { _, _ in
                 guard followsLatest else { return }
                 requestScroll(proxy)
+            }
+            // The dock grows when an approval or attachment docks above the
+            // composer; keep the latest row clear of it.
+            .onChange(of: dockHeight) { _, _ in
+                guard followsLatest else { return }
+                requestScroll(proxy, animated: true)
             }
             .onChange(of: controller.liveReasoningText) { _, _ in
                 guard followsLatest else { return }
@@ -285,23 +371,14 @@ struct ChatView: View {
                         userIsInteracting = false
                         requestScroll(proxy, animated: !reduceMotion, delay: 0)
                     } label: {
-                        HStack(spacing: 6) {
-                            Image(systemName: "arrow.down")
-                                .font(.system(size: 9, weight: .semibold))
-                            Text("JUMP TO LATEST")
-                                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                                .tracking(1.1)
-                        }
-                        .foregroundStyle(Instrument.inkSecondary)
-                        .padding(.horizontal, 10)
-                        .frame(height: 24)
-                        .environment(\.instrumentPressed, false)
-                        .instrumentKey(RoundedRectangle(cornerRadius: 5, style: .continuous),
-                                       elevation: 0.8)
-                        .contentShape(Rectangle())
+                        Label("Latest", systemImage: "arrow.down")
+                            .font(.system(size: 13, weight: .medium))
                     }
-                    .buttonStyle(InstrumentPressStyle())
-                    .padding(12)
+                    .buttonStyle(HyPillButtonStyle())
+                    .shadow(color: Hy.shadow, radius: 12, y: 6)
+                    .padding(.trailing, gutter)
+                    .padding(.bottom, dockHeight + 24)
+                    .transition(.hyRise)
                 }
             }
             .onDisappear {
@@ -417,8 +494,7 @@ struct ChatView: View {
                 }
             }
         }
-        .frame(maxWidth: ContentColumn.maxWidth, alignment: .leading)
-        .padding(.vertical, 12)
+        .frame(maxWidth: .infinity, alignment: .leading)
         // Approval responses can arrive at the same time as the live session
         // snapshot. Keep the gate's geometry stable while that state settles;
         // a disappearing action row should never make the composer jump.
@@ -463,97 +539,67 @@ struct ChatView: View {
 
 }
 
-/// Quiet, unboxed identity drawn directly on the workspace canvas.
-private struct WelcomeIdentityView: View {
+/// Spotlight's start screen: a sparkle in the accent, one question, one line.
+private struct HyHomeHero: View {
+    let compact: Bool
+    let short: Bool
+    let needsModel: Bool
     let status: String
-    let statusTint: Color
-    let statusIsLive: Bool
+    let workspace: String?
+    @State private var lit = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(spacing: 0) {
-            Spacer(minLength: 64)
-
-            // One honest signal instead of two decorative meters: a live green
-            // dot with the state written beside it. It says the app is up, and
-            // it says it in words as well as colour.
-            HStack(spacing: 7) {
-                Circle()
-                    .fill(statusIsLive ? Color.green : Color(nsColor: .tertiaryLabelColor))
-                    .frame(width: 7, height: 7)
+        VStack(spacing: 8) {
+            if !short {
+                Image(systemName: "sparkle")
+                    .font(.system(size: 28, weight: .regular))
+                    .foregroundStyle(Hy.accent)
+                    .scaleEffect(lit ? 1 : 0.92)
+                    .opacity(lit ? 1 : 0.72)
+                    .onAppear {
+                        guard !reduceMotion else { lit = true; return }
+                        withAnimation(.timingCurve(0.45, 0, 0.55, 1, duration: 2.6).repeatForever(autoreverses: true)) { lit = true }
+                    }
+                    .frame(height: 32)
                     .accessibilityHidden(true)
-                Text(status)
-                    .font(.system(size: 12, weight: .medium))
-                    .foregroundStyle(statusTint)
-                    .lineLimit(1)
             }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 6)
-            .background(Capsule().fill(Color(nsColor: .controlBackgroundColor)))
-            .overlay(Capsule().strokeBorder(Color(nsColor: .separatorColor), lineWidth: 1))
-            .accessibilityElement(children: .combine)
-            .accessibilityLabel("Status: \(status)")
-            .padding(.bottom, 20)
-
-
-            WelcomeEyebrow(compact: paneIsCompact, showsEyebrow: true)
-
-            Text("Ask a question, explore an idea, or get something done.")
-                .font(.system(size: 14))
-                .foregroundStyle(Color(nsColor: .secondaryLabelColor))
+            Text("What should we build?")
+                .font(.system(size: compact ? Hy.TypeScale.title : Hy.TypeScale.hero, weight: .semibold))
+                .tracking(compact ? -0.3 : -0.64)
+                .foregroundStyle(Hy.text)
                 .multilineTextAlignment(.center)
                 .fixedSize(horizontal: false, vertical: true)
-                .frame(maxWidth: 480)
-                .padding(.horizontal, 20)
-                .padding(.top, 10)
-
-            // Contextually relevant action, not a permanent pairing banner:
-            // while the assistant cannot answer yet, the thing standing in the
-            // way is a model, and that is what the hero offers. Device pairing
-            // lives in the Devices destination, where it belongs.
-            if statusIsLive {
-                EmptyView()
-            } else {
+                .accessibilityAddTraits(.isHeader)
+                .accessibilityIdentifier("welcome-wordmark")
+            if !short {
+                Text(subtitle)
+                    .font(.system(size: 13))
+                    .foregroundStyle(needsModel && status.contains("failed") ? Hy.bad : Hy.text2)
+                    .multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if needsModel && !status.hasPrefix("Loading") {
                 Button {
                     NotificationCenter.default.post(name: .openModelManager, object: nil)
                 } label: {
                     Label("Choose a model", systemImage: "cpu")
                 }
-                .buttonStyle(.borderedProminent)
-                .controlSize(.regular)
+                .buttonStyle(HyButtonStyle(kind: .tint))
                 .help("Pick the model that runs your next message")
-                .padding(.top, 18)
+                .padding(.top, 8)
             }
-
-            Spacer(minLength: 64)
         }
-        .frame(maxWidth: .infinity)
-        .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+        .padding(.horizontal, 24)
+        .frame(maxWidth: 560)
     }
 
-    @State private var width: CGFloat = 800
-    private var paneIsCompact: Bool { width < 600 }
-}
-
-private struct WelcomeEyebrow: View {
-    let compact: Bool
-    let showsEyebrow: Bool
-
-    var body: some View {
-        if showsEyebrow {
-            HStack(spacing: 8) {
-                Text("What would you like to work on?")
-                    // A heading is primary text. Secondary ink plus the old
-                    // 38% watermark is what made this screen read as disabled.
-                    .font(.appUI(size: compact ? 20 : 24, weight: .semibold))
-                    .foregroundStyle(Color(nsColor: .labelColor))
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .padding(.horizontal, 20)
-            .accessibilityIdentifier("welcome-wordmark")
-            .accessibilityAddTraits(.isHeader)
+    private var subtitle: String {
+        if needsModel {
+            return status.hasPrefix("Loading") ? status : (status.contains("failed") ? status : "Choose a model, then start a chat here.")
         }
+        if let workspace { return "Pick up a chat, or start one in \(workspace)." }
+        return "Pick up a chat, or start one here."
     }
 }
 
@@ -619,5 +665,20 @@ private extension ChatView {
         case .meta(let item):
             MetaRow(item: item)
         }
+    }
+}
+
+/// The last eight rows stay at full strength, the next four at 60 %, older
+/// ones at 40 %. Hovering a row brings it back.
+private struct HyAgedRow<Content: View>: View {
+    let age: Int
+    @ViewBuilder var content: Content
+    @State private var hovering = false
+
+    var body: some View {
+        content
+            .opacity(hovering ? 1 : (age < 8 ? 1 : age < 12 ? 0.6 : 0.4))
+            .animation(Hy.Motion.out(Hy.Motion.t4), value: hovering)
+            .onHover { hovering = $0 }
     }
 }

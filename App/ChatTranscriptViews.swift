@@ -75,14 +75,13 @@ extension View {
 /// register for checkpoints, notices, and empty states.
 struct TranscriptRuleLabel: View {
     let text: String
-    var tint: Color = Instrument.engraved
+    var tint: Color = Hy.text3
 
     var body: some View {
-        HStack(spacing: 10) {
+        HStack(spacing: 12) {
             rule
-            Text(text.uppercased())
-                .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                .tracking(1.3)
+            Text(text)
+                .font(.system(size: 11))
                 .foregroundStyle(tint)
                 .multilineTextAlignment(.center)
                 .lineLimit(3)
@@ -93,9 +92,7 @@ struct TranscriptRuleLabel: View {
     }
 
     private var rule: some View {
-        Rectangle()
-            .fill(Instrument.seam.opacity(0.45))
-            .frame(height: 0.75)
+        Rectangle().fill(Hy.line2).frame(height: 0.5)
     }
 }
 
@@ -256,24 +253,28 @@ struct ChatPhaseBadge: View {
 /// is the message.
 struct UserBubble: View {
     let item: AgentSessionController.TranscriptItem
+    @State private var width: CGFloat = 640
 
+    /// Your turn is a heading: a hairline, "You", then 19 / 28 semibold
+    /// (16 / 24 under the compact width).
     var body: some View {
         if case .user(let text) = item.kind {
             VStack(alignment: .leading, spacing: 8) {
-                Text("You")
-                    .font(.appUI(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.textSecondary)
+                Text("You").hyLabel()
                 Text(text)
-                    .font(AppFont.chatUserBody)
-                    .lineSpacing(3)
-                    .foregroundStyle(Instrument.ink)
+                    .font(.system(size: width < 560 ? Hy.TypeScale.reading : Hy.TypeScale.turn, weight: .semibold))
+                    .tracking(-0.19)
+                    .lineSpacing(width < 560 ? 5 : 5)
+                    .foregroundStyle(Hy.text)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .padding(.top, 16)
             .frame(maxWidth: .infinity, alignment: .leading)
+            .overlay(alignment: .top) { Rectangle().fill(Hy.line2).frame(height: 0.5) }
+            .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .textSelection(.enabled)
         }
     }
-
 }
 
 /// Assistant output: the machine's printed answer on the deck. A machined
@@ -281,20 +282,37 @@ struct UserBubble: View {
 /// carries the copy key; the prose below stays bare like print on the panel.
 struct AssistantMessage: View {
     let item: AgentSessionController.TranscriptItem
+    @State private var hovering = false
 
+    /// Vamp's turn is prose, 16 / 24, with copy and the run's numbers under
+    /// it. The actions surface on hover.
     var body: some View {
         if case .assistant(let text) = item.kind {
-            VStack(alignment: .leading, spacing: 6) {
-                AnswerBezelRow(text: text, metrics: item.answerMetrics)
+            VStack(alignment: .leading, spacing: 8) {
                 // Only the live row's text changes during a stream, but this
                 // row is re-evaluated whenever ChatView's body runs (every
                 // token). Equatable + equatable() lets SwiftUI skip the
                 // re-parse for every unchanged bubble.
                 MarkdownText(text: text)
                     .equatable()
-                AnswerCopyRow(text: text)
+                HStack(spacing: 4) {
+                    AnswerCopyRow(text: text)
+                    if let metrics = item.answerMetrics {
+                        Text(AnswerBezelRow.summary(metrics))
+                            .font(.system(size: 11))
+                            .foregroundStyle(Hy.text3)
+                            .monospacedDigit()
+                            .lineLimit(1)
+                            .padding(.leading, 4)
+                            .accessibilityLabel(AnswerBezelRow.spokenSummary(metrics))
+                    }
+                }
+                .opacity(hovering ? 1 : 0)
+                .animation(Hy.Motion.out(Hy.Motion.t2), value: hovering)
             }
             .frame(maxWidth: .infinity, alignment: .leading)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
             .textSelection(.enabled)
         }
     }
@@ -344,6 +362,20 @@ struct AnswerBezelRow: View {
                 lineWidth: 0.75))
             .frame(width: 9, height: 9)
             .accessibilityHidden(true)
+    }
+
+    static func summary(_ metrics: AnswerMetrics) -> String {
+        var parts = [(metrics.tokenCountIsEstimated ? "≈" : "") + metrics.outputTokens.formatted() + " tokens"]
+        if let speed = metrics.tokensPerSecond { parts.append(String(format: "%.1f tok/s", speed)) }
+        let seconds = metrics.elapsedSeconds
+        parts.append(seconds < 60 ? String(format: "%.1fs", seconds) : "\(Int(seconds) / 60)m \(Int(seconds) % 60)s")
+        return parts.joined(separator: " · ")
+    }
+
+    static func spokenSummary(_ metrics: AnswerMetrics) -> String {
+        var parts = ["\(metrics.outputTokens.formatted()) tokens"]
+        if let speed = metrics.tokensPerSecond { parts.append(String(format: "%.1f tokens per second", speed)) }
+        return parts.joined(separator: ", ")
     }
 
     private func metadataSummary(_ metrics: AnswerMetrics) -> String {
@@ -396,13 +428,11 @@ struct AnswerCopyRow: View {
     var body: some View {
         Button(action: copy) {
             Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
-                .font(.system(size: 11, weight: .medium))
-                .foregroundStyle(didCopy ? Theme.success : Instrument.engraved)
-                .frame(width: 22, height: 22)
-                .contentShape(Rectangle())
+                .font(.system(size: 13))
+                .foregroundStyle(didCopy ? Hy.ok : Hy.text2)
+                .contentTransition(.symbolEffect(.replace))
         }
-        .buttonStyle(.plain)
-        .lfHoverLift()
+        .buttonStyle(HyIconButtonStyle(size: 28, radius: 8))
         .help(didCopy ? "Copied" : "Copy answer")
         .accessibilityLabel(didCopy ? "Answer copied" : "Copy answer")
     }
@@ -485,7 +515,7 @@ struct MarkdownText: View, Equatable {
         let displayText = AssistantAnswerFormatter.formattedForDisplay(text)
         let blocks = MarkdownParseCache.blocks(for: displayText)
 
-        VStack(alignment: .leading, spacing: 16) {
+        VStack(alignment: .leading, spacing: 12) {
             ForEach(blocks) { block in
                 MarkdownBlockView(block: block)
             }
@@ -678,8 +708,7 @@ struct MarkdownBlockView: View {
         case .paragraph(let text):
             inline(text)
                 .font(AppFont.chatBody)
-                .lineSpacing(4)
-                .tracking(-0.1)
+                .lineSpacing(5)
                 .fixedSize(horizontal: false, vertical: true)
 
         case .heading(let level, let text):
@@ -706,20 +735,7 @@ struct MarkdownBlockView: View {
             }
 
         case .code(let language, let text):
-            VStack(alignment: .leading, spacing: 6) {
-                if let language, !language.isEmpty {
-                    TranscriptLegend(text: language)
-                }
-                ScrollView(.horizontal, showsIndicators: false) {
-                    Text(verbatim: text)
-                        .font(.system(.callout, design: .monospaced))
-                        .foregroundStyle(Theme.textPrimary)
-                        .textSelection(.enabled)
-                }
-            }
-            .padding(Spacing.md)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .transcriptWell(radius: 5)
+            HyCodeBlock(language: language, text: text)
 
         case .table(let headers, let rows):
             ScrollView(.horizontal, showsIndicators: true) {
@@ -764,30 +780,35 @@ struct MarkdownBlockView: View {
     }
 
     private func inline(_ source: String) -> Text {
-        if let attributed = try? AttributedString(
+        if var attributed = try? AttributedString(
             markdown: source,
             options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
-            return Text(attributed).foregroundStyle(Theme.textPrimary)
+            // Inline code: 13 / 20 mono on an 8 % tint.
+            for run in attributed.runs where run.inlinePresentationIntent?.contains(.code) == true {
+                attributed[run.range].font = .system(size: 13 * CGFloat(Theme.currentTextSize.scale), design: .monospaced)
+                attributed[run.range].backgroundColor = Hy.code
+            }
+            return Text(attributed).foregroundStyle(Hy.text)
         }
-        return Text(source).foregroundStyle(Theme.textPrimary)
+        return Text(source).foregroundStyle(Hy.text)
     }
 
     private func headingFont(_ level: Int) -> Font {
         switch level {
-        case 1: .appProse(size: 22 * CGFloat(Theme.currentTextSize.scale), weight: .bold)
-        case 2: AppFont.chatHeading
-        default: .appProse(size: 16 * CGFloat(Theme.currentTextSize.scale), weight: .semibold)
+        case 1: .appProse(size: Hy.TypeScale.title, weight: .semibold)
+        case 2: .appProse(size: Hy.TypeScale.turn, weight: .semibold)
+        default: .appProse(size: Hy.TypeScale.reading, weight: .semibold)
         }
     }
 
     private func list(items: [String], numbered: Bool) -> some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 4) {
             ForEach(Array(items.enumerated()), id: \.offset) { index, item in
                 HStack(alignment: .firstTextBaseline, spacing: 9) {
                     Text(numbered ? "\(index + 1)." : "•")
-                        .font(.appProse(size: 16 * CGFloat(Theme.currentTextSize.scale),
-                                      weight: numbered ? .regular : .semibold))
-                        .foregroundStyle(Theme.textSecondary)
+                        .font(.appProse(size: Hy.TypeScale.reading, weight: numbered ? .regular : .semibold))
+                        .foregroundStyle(Hy.text3)
+                        .monospacedDigit()
                         .frame(width: 20, alignment: .trailing)
                     inline(item)
                         .font(AppFont.chatBody)
@@ -959,104 +980,49 @@ struct AgentActivityCard: View {
         }
     }
 
+    /// Steps are a quiet list: rows 28, node 16, the details one click away.
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            activityBezel
-            Rectangle()
-                .fill(Instrument.seam.opacity(0.35))
-                .frame(height: 0.75)
-            VStack(alignment: .leading, spacing: 0) {
-                ForEach(compactEntries) { entry in
-                    compactRow(entry)
-                }
-
-                if expanded {
-                    VStack(alignment: .leading, spacing: 10) {
-                        ForEach(items) { item in
-                            ActivityRow(item: item)
-                        }
-                    }
-                    .padding(.leading, 14)
-                    .padding(.trailing, 12)
-                    .padding(.top, 8)
-                    .padding(.bottom, 10)
-                }
+            ForEach(HyStep.steps(from: items, running: false)) { step in
+                HyStepRow(step: step)
             }
-            .padding(.vertical, 2)
-        }
-        .transcriptWell()
-        .accessibilityElement(children: .contain)
-        .accessibilityLabel("Agent activity")
-    }
-
-    /// The well's bezel: outcome lamp, engraved legend, step count, and the
-    /// details key — one readout line instead of a floating disclosure link.
-    private var activityBezel: some View {
-        HStack(spacing: 8) {
-            InstrumentLamp(color: hasFailure ? Theme.negative : Instrument.signalIdle,
-                           bore: 8,
-                           live: hasFailure)
-            TranscriptLegend(text: "Activity")
-            Text(stepCountLabel)
-                .font(.system(size: 9, weight: .medium, design: .monospaced))
-                .foregroundStyle(Instrument.inkSecondary)
-                .monospacedDigit()
-                .lineLimit(1)
-            Spacer(minLength: 8)
             Button {
-                if reduceMotion {
-                    expanded.toggle()
-                } else {
-                    withAnimation(.easeInOut(duration: 0.16)) { expanded.toggle() }
-                }
+                withAnimation(reduceMotion ? nil : Hy.Motion.out(Hy.Motion.t3)) { expanded.toggle() }
             } label: {
-                HStack(spacing: 5) {
+                HStack(spacing: 4) {
                     Image(systemName: "chevron.right")
-                        .font(.system(size: 8, weight: .bold))
+                        .font(.system(size: 9, weight: .semibold))
                         .rotationEffect(.degrees(expanded ? 90 : 0))
-                    Text(expanded ? "Hide" : "Details")
-                        .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                        .tracking(0.9)
+                    Text(expanded ? "Hide details" : "Details")
+                        .font(.system(size: 11))
                 }
-                .foregroundStyle(Instrument.inkSecondary)
-                .padding(.horizontal, 7)
-                .frame(height: 18)
-                .environment(\.instrumentPressed, false)
-                .instrumentKey(RoundedRectangle(cornerRadius: 4, style: .continuous), elevation: 0.6)
+                .foregroundStyle(Hy.text3)
+                .padding(.horizontal, 4)
+                .frame(height: 24)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(InstrumentPressStyle())
+            .buttonStyle(.plain)
+            .padding(.leading, 24)
             .help(expanded ? "Hide reasoning and tool output" : "Show reasoning and tool output")
+            if expanded {
+                VStack(alignment: .leading, spacing: 12) {
+                    ForEach(items) { item in
+                        ActivityRow(item: item)
+                    }
+                }
+                .padding(12)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Hy.well))
+                .padding(.top, 4)
+                .transition(.opacity.combined(with: .offset(y: -8)))
+            }
         }
-        .padding(.horizontal, 10)
-        .frame(height: 28)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Agent activity, \(stepCountLabel)")
     }
 
     private var stepCountLabel: String {
         let count = compactEntries.count
-        return "\(count) STEP\(count == 1 ? "" : "S")"
-    }
-
-    private func compactRow(_ entry: ActivityEntry) -> some View {
-        HStack(spacing: 9) {
-            Image(systemName: entry.failed ? "exclamationmark.circle.fill" : entry.icon)
-                .accessibilityHidden(true)
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(entry.failed ? Theme.negative : Instrument.engraved)
-                .frame(width: 16, height: 16)
-            Text(entry.verb)
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(Instrument.ink)
-            Text(entry.summary)
-                .font(.app(size: 11.5))
-                .foregroundStyle(Instrument.inkSecondary)
-                .lineLimit(1)
-                .truncationMode(.middle)
-            Spacer(minLength: 0)
-        }
-        .frame(minHeight: 25)
-        .padding(.leading, 12)
-        .contentShape(Rectangle())
+        return "\(count) step\(count == 1 ? "" : "s")"
     }
 }
 
@@ -1402,13 +1368,13 @@ struct TranscriptCardTitle: View {
     var detail: String? = nil
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 8) {
             Image(systemName: systemImage)
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(Theme.textTertiary)
+                .font(.system(size: 14, weight: .semibold))
+                .foregroundStyle(Hy.text3)
             Text(title)
-                .font(.app(size: 13.5, weight: .semibold))
-                .foregroundStyle(Theme.textPrimary)
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Hy.text)
                 .lineLimit(1)
                 .truncationMode(.middle)
             if let detail {
@@ -1427,23 +1393,9 @@ struct TranscriptCardTitle: View {
 /// choice (Allow); the default tone is the quiet outline beside it.
 struct CompactActionButtonStyle: ButtonStyle {
     var filled: Bool = false
-    @Environment(\.isEnabled) private var isEnabled
 
     func makeBody(configuration: Configuration) -> some View {
-        let shape = RoundedRectangle(cornerRadius: 6, style: .continuous)
-        return configuration.label
-            .font(.system(size: 13, weight: filled ? .semibold : .regular))
-            .foregroundStyle(filled ? Color.white : Color(nsColor: .labelColor))
-            .padding(.horizontal, 12)
-            .frame(minHeight: 32)
-            .background(shape.fill(filled
-                                   ? Theme.accent
-                                   : Theme.surfaceInset))
-            .overlay(shape.strokeBorder(filled ? .clear : Theme.hairline,
-                                        lineWidth: 1))
-            .contentShape(shape)
-            .brightness(configuration.isPressed ? -0.06 : 0)
-            .opacity(isEnabled ? 1 : 0.45)
+        HyButtonStyle(kind: filled ? .fill : .tint).makeBody(configuration: configuration)
     }
 }
 
@@ -1480,85 +1432,95 @@ struct ApprovalCard: View {
         request.invocation.name.hasPrefix("computer_")
     }
 
+    /// Docked above the composer: a shield, one question, the exact command
+    /// in a well, then Deny · Always · Allow once.
     var body: some View {
-        VStack(alignment: .leading, spacing: Spacing.md) {
-            TranscriptCardTitle(
-                title: approvalTitle,
-                systemImage: approvalIcon,
-                detail: isDiffPreview ? nil : request.invocation.name)
-
-            Rectangle()
-                .fill(Instrument.seam.opacity(0.45))
-                .frame(height: 0.75)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 8) {
+                Image(systemName: isDiffPreview ? "pencil" : "checkmark.shield")
+                    .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(Hy.warn)
+                Text(approvalQuestion)
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Hy.text)
+                    .lineLimit(2)
+                    .truncationMode(.middle)
+                Spacer(minLength: 0)
+            }
 
             switch request.preview {
             case .command(let command):
-                VStack(alignment: .leading, spacing: Spacing.xs) {
-                    Text("Command preview")
-                        .font(.app(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Theme.textSecondary)
+                ScrollView(.horizontal, showsIndicators: false) {
                     Text(command)
-                        .font(.system(size: 12, design: .monospaced))
-                        .foregroundStyle(Theme.textPrimary)
+                        .font(.system(size: 13, design: .monospaced))
+                        .foregroundStyle(Hy.text)
                         .lineSpacing(3)
-                        .padding(Spacing.sm)
-                        .frame(maxWidth: .infinity, alignment: .leading)
-                        .background(Theme.surfaceInset.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
-                        .overlay(RoundedRectangle(cornerRadius: Radius.control, style: .continuous)
-                            .strokeBorder(Theme.hairline.opacity(0.8), lineWidth: 0.75))
-                        .fixedSize(horizontal: false, vertical: true)
                         .textSelection(.enabled)
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
                 }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Hy.well))
             case .diff(let diff, _):
-                VStack(alignment: .leading, spacing: Spacing.xs) {
-                    DiffPreview(diff: diff)
-                }
+                DiffPreview(diff: diff)
             case .none:
                 Text(request.invocation.summary)
-                    .font(.system(size: 12, design: .monospaced))
-                    .padding(Spacing.sm)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(Hy.text)
+                    .padding(.horizontal, 12)
+                    .padding(.vertical, 8)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .background(Theme.surfaceInset.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Hy.well))
                     .textSelection(.enabled)
             }
 
-            VStack(alignment: .leading, spacing: Spacing.xs) {
-                Rectangle()
-                    .fill(Instrument.seam.opacity(0.45))
-                    .frame(height: 0.75)
-                ViewThatFits(in: .horizontal) {
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    caption.frame(maxWidth: .infinity, alignment: .leading)
                     approvalButtonRow
-                    approvalButtonColumn
                 }
-                if request.invocation.name == "run_command" {
-                    Text("This command runs in the workspace only after you approve it.")
-                        .font(.app(size: 11.5))
-                        .foregroundStyle(Theme.textSecondary)
-                        .fixedSize(horizontal: false, vertical: true)
+                VStack(alignment: .leading, spacing: 8) {
+                    caption
+                    approvalButtonColumn
                 }
             }
         }
-        .padding(.horizontal, 14)
-        .padding(.vertical, 12)
-        // Raised module with an attached action strip.
-        .transcriptModule()
+        .padding(16)
+        .hyRaised(radius: 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Approval required")
+    }
+
+    private var approvalQuestion: String {
+        if case .diff(_, let path) = request.preview { return "Edit \(path)?" }
+        if case .command = request.preview { return "Run a command in this project?" }
+        return "Allow \(request.invocation.name.replacingOccurrences(of: "_", with: " "))?"
+    }
+
+    private var caption: some View {
+        Text(request.invocation.name == "run_command"
+             ? "Runs only after you approve it. A checkpoint lets you roll back."
+             : "Nothing changes until you approve it.")
+            .font(.system(size: 11))
+            .foregroundStyle(Hy.text3)
+            .fixedSize(horizontal: false, vertical: true)
     }
 
     private var approvalButtonRow: some View {
-        HStack(spacing: Spacing.sm) {
-            approveButton
-            alwaysAllowButton
+        HStack(spacing: 8) {
             declineButton
+            alwaysAllowButton
+            approveButton
         }
+        .fixedSize()
     }
 
     private var approvalButtonColumn: some View {
-        VStack(alignment: .leading, spacing: Spacing.sm) {
-            HStack(spacing: Spacing.sm) {
-                approveButton
-                alwaysAllowButton
-            }
+        HStack(spacing: 8) {
             declineButton
+            Spacer(minLength: 0)
+            alwaysAllowButton
+            approveButton
         }
     }
 
@@ -1567,21 +1529,20 @@ struct ApprovalCard: View {
         Button {
             onDecision(true, false)
         } label: {
-            Text("Allow")
+            Text("Allow once")
         }
         .keyboardShortcut(KeyEquivalent.return, modifiers: .command)
-        .buttonStyle(CompactActionButtonStyle(filled: true))
+        .buttonStyle(HyButtonStyle(kind: .fill))
+        .help("Allow once (⌘Return)")
     }
 
     private var alwaysAllowButton: some View {
         Button {
             onDecision(true, true)
         } label: {
-            Text(isComputer ? "Allow computer actions this run"
-                    : (isCommand ? "Always allow safe commands" : "Allow for this chat"),
-                  )
+            Text(isComputer ? "Allow this run" : (isCommand ? "Always here" : "Allow in this chat"))
         }
-        .buttonStyle(CompactActionButtonStyle())
+        .buttonStyle(HyButtonStyle(kind: .tint))
         .help(isComputer
             ? "Approve this and later computer actions for this run; target restoration and verification remain active"
             : (isCommand
@@ -1590,8 +1551,8 @@ struct ApprovalCard: View {
     }
 
     private var declineButton: some View {
-        Button("Reject") { onDecision(false, false) }
-            .buttonStyle(CompactActionButtonStyle())
+        Button("Deny") { onDecision(false, false) }
+            .buttonStyle(HyButtonStyle(kind: .plain))
     }
 }
 
@@ -1719,10 +1680,8 @@ struct QuestionCard: View {
                 .disabled(answer.isEmpty)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .padding(.leading, Spacing.sm)
-        .lfTranscriptCard(Theme.info, radius: Radius.card)
+        .padding(16)
+        .hyRaised(radius: 16)
         .onAppear { if let draftKey { answer = BotDraftStore.shared.value(for: draftKey) } }
         .onChange(of: answer) { _, value in if let draftKey { BotDraftStore.shared.set(value, for: draftKey) } }
     }
@@ -1793,49 +1752,21 @@ struct PlanCardBody: View {
     let completed: Int
     let rows: [Row]
 
+    /// The plan is the same quiet step list as a run: a label with the
+    /// count, then nodes — done, running, to do.
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("PLAN · \(completed) OF \(total)")
-                .font(.system(size: 10, weight: .semibold))
-                .tracking(0.9)
-                .foregroundStyle(Theme.textSecondary)
-
+        VStack(alignment: .leading, spacing: 4) {
+            Text("Plan · \(completed) of \(total)").hyLabel()
             VStack(alignment: .leading, spacing: 0) {
                 ForEach(rows) { row in
-                    HStack(alignment: .firstTextBaseline, spacing: 10) {
-                        planIcon(row)
-                            .font(.system(size: 12, weight: .medium))
-                            .foregroundStyle(row.inProgress ? Theme.accentText : Theme.textTertiary)
-                            .frame(width: 14)
-                        Text(row.text)
-                            .font(.app(size: 13.5))
-                            .foregroundStyle(row.complete ? Theme.textTertiary : Theme.textPrimary)
-                            .strikethrough(row.complete)
-                            .fixedSize(horizontal: false, vertical: true)
-                        Spacer(minLength: 0)
-                    }
-                    .frame(minHeight: 29, alignment: .top)
+                    HyStepRow(step: HyStep(id: row.id, label: row.text, meta: "",
+                                           state: row.complete ? .done : row.inProgress ? .now : .todo))
                 }
             }
         }
-        .padding(.vertical, 12)
-        .padding(.horizontal, 14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        // Raised module: engraved seam, machined face.
-        .transcriptModule()
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Plan: \(completed) of \(total) tasks complete")
-    }
-
-    @ViewBuilder
-    private func planIcon(_ row: Row) -> some View {
-        if row.complete {
-            Image(systemName: "checkmark")
-        } else if row.inProgress {
-            Image(systemName: "circle.dotted")
-        } else {
-            Image(systemName: "square")
-        }
     }
 }
 
@@ -1920,172 +1851,124 @@ struct FinishBanner: View {
     var onDismiss: (() -> Void)? = nil
 
     var body: some View {
-        HStack {
-            Spacer(minLength: 0)
-            content
-            Spacer(minLength: 0)
-        }
+        content.frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    /// Simple outcomes render as a machined readout strip; an engine error and
-    /// the completion summary carry the same faceplate module as an answer so
-    /// the run's end reads as one more instrument state.
     @ViewBuilder
     private var content: some View {
         switch reason {
         case .completed:
             completionCard
         case .maxTurnsReached:
-            strip("Reached the turn limit", tint: Theme.warning)
+            strip("Reached the turn limit", node: .wait)
         case .declined:
-            strip("Stopped — action declined", tint: Theme.warning)
+            strip("Stopped: you declined an action", node: .skip)
         case .cancelled:
-            strip("Stopped", tint: Instrument.signalIdle)
+            strip("Stopped", node: .skip)
         case .engineError(let message):
             errorCard(message)
         }
     }
 
     private func errorCard(_ message: String) -> some View {
-        VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 8) {
-                InstrumentLamp(color: Theme.negative, bore: 8, live: true)
-                TranscriptLegend(text: "Error", tint: Theme.negative)
-                Spacer(minLength: 8)
-                if let onDismiss {
-                    Button(action: onDismiss) {
-                        Text("Dismiss")
-                            .font(.system(size: 8.5, weight: .semibold, design: .monospaced))
-                            .tracking(0.9)
-                            .foregroundStyle(Instrument.inkSecondary)
-                            .padding(.horizontal, 8)
-                            .frame(height: 18)
-                            .environment(\.instrumentPressed, false)
-                            .instrumentKey(RoundedRectangle(cornerRadius: 4, style: .continuous),
-                                           elevation: 0.6)
-                            .contentShape(Rectangle())
-                    }
-                    .buttonStyle(InstrumentPressStyle())
+        HStack(alignment: .top, spacing: 12) {
+            Image(systemName: "exclamationmark.triangle")
+                .font(.system(size: 16, weight: .medium))
+                .foregroundStyle(Hy.bad)
+                .frame(width: 20, height: 20)
+            VStack(alignment: .leading, spacing: 4) {
+                Text("The model stopped with an error")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Hy.text)
+                Text(message)
+                    .font(.system(size: 13, design: .monospaced))
+                    .foregroundStyle(Hy.text2)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .textSelection(.enabled)
+            }
+            Spacer(minLength: 0)
+            if let onDismiss {
+                Button("Dismiss", action: onDismiss)
+                    .buttonStyle(HyButtonStyle(kind: .plain))
                     .accessibilityHint("Hides this error. You can change models or send another message.")
-                }
             }
-            .padding(.horizontal, 10)
-            .frame(height: 28)
-            Rectangle()
-                .fill(Instrument.seam.opacity(0.4))
-                .frame(height: 0.75)
-            Text(message)
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-                .foregroundStyle(Instrument.ink)
-                .fixedSize(horizontal: false, vertical: true)
-                .padding(.horizontal, 14)
-                .padding(.vertical, 10)
         }
-        .frame(maxWidth: 520, alignment: .leading)
-        .transcriptModule()
+        .padding(.vertical, 12)
+        .padding(.leading, 16)
+        .padding(.trailing, 12)
+        .hyRaised(radius: 12, shadow: false)
     }
 
-    /// The run's end as a quiet page line — lamp, outcome, metrics — not a
-    /// card. It blends with the deck and never repeats its own legend.
+    /// Every run that changed files ends in a card: what changed, then
+    /// Revert (back to the checkpoint) and Review (the diff).
     private var completionCard: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            HStack(spacing: 8) {
-                InstrumentLamp(color: Instrument.signalGreen, bore: 8)
+        HStack(spacing: 12) {
+            Image(systemName: summary.artifact != nil ? "shippingbox" : (summary.changedFileCount > 0 ? "doc.text" : "checkmark.circle"))
+                .font(.system(size: 17))
+                .foregroundStyle(summary.changedFileCount > 0 || summary.artifact != nil ? Hy.text2 : Hy.ok)
+                .frame(width: 20)
+            VStack(alignment: .leading, spacing: 0) {
                 Text(completionTitle)
-                    .font(.system(size: 10, weight: .semibold, design: .monospaced))
-                    .tracking(0.8)
-                    .foregroundStyle(Instrument.inkSecondary)
-                Spacer(minLength: 8)
-            }
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(Instrument.seam.opacity(0.35)).frame(height: 0.75)
-                    .offset(y: 4)
-            }
-
-            if summary.actionCount > 0 || summary.changedFileCount > 0
-                || summary.checksPassed > 0 || summary.checksFailed > 0
-                || summary.artifact != nil {
-                ViewThatFits(in: .horizontal) {
-                    HStack(spacing: Spacing.md) { completionMetrics }
-                    VStack(alignment: .leading, spacing: Spacing.xs) { completionMetrics }
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(Hy.text)
+                if !metricsLine.isEmpty {
+                    Text(metricsLine)
+                        .font(.system(size: 11))
+                        .foregroundStyle(summary.checksFailed > 0 ? Hy.bad : Hy.text3)
+                        .lineLimit(2)
                 }
-                .padding(.top, 4)
             }
-
-            if summary.artifact != nil || summary.report != nil {
-                HStack(spacing: Spacing.sm) {
-                    if let artifact = summary.artifact {
-                        Button {
-                            NSWorkspace.shared.activateFileViewerSelecting([
-                                URL(fileURLWithPath: artifact),
-                            ])
-                        } label: {
-                            Label("Reveal artifact", systemImage: "folder")
-                        }
-                        .buttonStyle(LFCapsuleButtonStyle())
-                    }
-                    if let report = summary.report {
-                        Button {
-                            NSWorkspace.shared.open(URL(fileURLWithPath: report))
-                        } label: {
-                            Label("Open Ship Report", systemImage: "doc.text")
-                        }
-                        .buttonStyle(LFCapsuleButtonStyle())
-                    }
+            Spacer(minLength: 8)
+            if let artifact = summary.artifact {
+                Button("Reveal") {
+                    NSWorkspace.shared.activateFileViewerSelecting([URL(fileURLWithPath: artifact)])
                 }
-                .padding(.top, 2)
+                .buttonStyle(HyButtonStyle(kind: .tint))
+            }
+            if let report = summary.report {
+                Button("Report") { NSWorkspace.shared.open(URL(fileURLWithPath: report)) }
+                    .buttonStyle(HyButtonStyle(kind: .tint))
+            }
+            if summary.changedFileCount > 0 {
+                Button("Revert") { NotificationCenter.default.post(name: .undoCheckpoint, object: nil) }
+                    .buttonStyle(HyButtonStyle(kind: .plain))
+                    .help("Undo the last checkpoint")
+                Button("Review") { NotificationCenter.default.post(name: .gitDiff, object: nil) }
+                    .buttonStyle(HyButtonStyle(kind: .fill))
+                    .help("Open the changes")
             }
         }
-        .frame(maxWidth: 560, alignment: .leading)
+        .padding(.vertical, 8)
+        .padding(.leading, 16)
+        .padding(.trailing, 12)
+        .frame(minHeight: 56)
+        .hyRaised(radius: 12, shadow: false)
+        .accessibilityElement(children: .contain)
     }
 
-    @ViewBuilder
-    private var completionMetrics: some View {
-        if summary.actionCount > 0 {
-            metric(
-                "\(summary.actionCount) action\(summary.actionCount == 1 ? "" : "s")")
-        }
-        if summary.changedFileCount > 0 {
-            metric(
-                "\(summary.changedFileCount) file\(summary.changedFileCount == 1 ? "" : "s") changed")
-        }
-        if summary.checksPassed > 0 {
-            metric(
-                "\(summary.checksPassed) check\(summary.checksPassed == 1 ? "" : "s") passed",
-                tint: Theme.success)
-        }
-        if summary.checksFailed > 0 {
-            metric(
-                "\(summary.checksFailed) check\(summary.checksFailed == 1 ? "" : "s") failed",
-                tint: Theme.danger)
-        }
-        if summary.artifact != nil {
-            metric("Release packaged")
-        }
+    private var metricsLine: String {
+        var parts: [String] = []
+        if summary.actionCount > 0 { parts.append("\(summary.actionCount) action\(summary.actionCount == 1 ? "" : "s")") }
+        if summary.changedFileCount > 0 { parts.append("\(summary.changedFileCount) file\(summary.changedFileCount == 1 ? "" : "s") changed") }
+        if summary.checksPassed > 0 { parts.append("\(summary.checksPassed) check\(summary.checksPassed == 1 ? "" : "s") passed") }
+        if summary.checksFailed > 0 { parts.append("\(summary.checksFailed) check\(summary.checksFailed == 1 ? "" : "s") failed") }
+        return parts.joined(separator: " · ")
     }
 
     private var completionTitle: String {
-        if summary.artifact != nil { return "RELEASE READY" }
-        if summary.changedFileCount > 0 { return "CHANGES READY FOR REVIEW" }
-        return "TASK COMPLETE"
+        if summary.artifact != nil { return "Release ready" }
+        if summary.changedFileCount > 0 { return "Changes ready for review" }
+        return "Done"
     }
 
-    private func metric(_ title: String, tint: Color = Instrument.inkSecondary) -> some View {
-        Text(title.uppercased())
-            .font(.system(size: 9, weight: .medium, design: .monospaced))
-            .tracking(0.8)
-            .foregroundStyle(tint)
-            .monospacedDigit()
-    }
-
-    private func strip(_ title: String, tint: Color) -> some View {
-        HStack(spacing: 8) {
-            InstrumentLamp(color: tint, bore: 8, live: tint != Instrument.signalIdle)
-            TranscriptLegend(text: title, tint: Instrument.inkSecondary)
+    private func strip(_ title: String, node: HyNode.State) -> some View {
+        HStack(spacing: 12) {
+            HyNode(state: node)
+            Text(title)
+                .font(.system(size: 13))
+                .foregroundStyle(Hy.text2)
         }
-        .padding(.horizontal, 11)
         .frame(height: 28)
-        .transcriptWell()
     }
 }
 /// Live streaming assistant output: the same faceplate module as a finished
@@ -2099,47 +1982,16 @@ struct FinishBanner: View {
 struct StreamingCard: View {
     let text: String
 
-    @State private var caretVisible = true
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
+    /// A word at a time, no layout shift, the solid accent caret after it.
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(spacing: 8) {
-                InstrumentLiveSignal(active: true, tint: Instrument.accentOrange)
-                    .frame(width: 9, height: 9)
-                Text("Vamp")
-                    .font(.appUI(size: 11, weight: .semibold))
-                    .foregroundStyle(Theme.textSecondary)
-                Spacer(minLength: 8)
-            }
-            .padding(.bottom, 6)
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(Instrument.seam.opacity(0.45))
-                    .frame(height: 0.75)
-            }
-            VStack(alignment: .leading, spacing: 4) {
-                StreamingMarkdownText(text: text)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                // Caret: the instrument's one functional accent, pulsing while
-                // generating (solid under Reduce Motion).
-                RoundedRectangle(cornerRadius: 1, style: .continuous)
-                    .fill(TERail.accent)
-                    .frame(width: 3, height: 15)
-                    .opacity(caretVisible ? 1 : 0.25)
-            }
+        VStack(alignment: .leading, spacing: 4) {
+            StreamingMarkdownText(text: text)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            HyCaret()
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .textSelection(.enabled)
-        .task {
-            guard !reduceMotion else { return }
-            while !Task.isCancelled {
-                withAnimation(.easeInOut(duration: 0.45)) {
-                    caretVisible.toggle()
-                }
-                try? await Task.sleep(for: .milliseconds(450))
-            }
-        }
+        .accessibilityLabel("Vamp is answering")
     }
 }
 
@@ -2178,12 +2030,13 @@ private struct StreamingMarkdownText: View {
 /// Reduce Motion: static text, no pulse.
 struct ReasoningIndicator: View {
     var body: some View {
-        HStack(spacing: 8) {
-            InstrumentLiveSignal(active: true, tint: Instrument.accentOrange)
-                .frame(width: 7, height: 7)
-            TranscriptLegend(text: "Working")
-            ProgressView().controlSize(.mini)
+        HStack(spacing: 12) {
+            HyNode(state: .now)
+            Text("Working")
+                .font(.system(size: 13))
+                .hyShimmer(true)
         }
+        .frame(height: 28)
         .accessibilityLabel("The model is working")
     }
 }
@@ -2197,19 +2050,20 @@ struct LiveReasoningCard: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        HStack(spacing: 9) {
-            InstrumentLamp(color: Theme.info, bore: 8, live: true)
-            TranscriptLegend(text: phaseLabel)
+        HStack(spacing: 12) {
+            HyNode(state: .now)
+            Text(phaseLabel)
+                .font(.system(size: 13))
+                .hyShimmer(true)
+                .fixedSize()
             Text(progressExcerpt)
-                .font(.system(size: 10.5, weight: .medium, design: .monospaced))
-                .foregroundStyle(Instrument.inkSecondary)
+                .font(.system(size: 13))
+                .foregroundStyle(Hy.text3)
                 .lineLimit(1)
-            Spacer(minLength: 4)
+                .truncationMode(.head)
+            Spacer(minLength: 0)
         }
-        .padding(.horizontal, 11)
         .frame(minHeight: 28)
-        .transcriptWell()
-        .frame(maxWidth: 620, alignment: .leading)
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(phaseLabel): \(progressExcerpt)")
     }
@@ -2244,20 +2098,19 @@ struct PlanCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: Spacing.md) {
             TranscriptCardTitle(
-                title: "Plan — approve before any tool runs",
+                title: "Approve the plan before anything runs",
                 systemImage: "list.bullet.clipboard")
-            Text(plan)
-                .font(AppFont.chatBody)
-                .foregroundStyle(Theme.textPrimary)
-                .padding(Spacing.md)
+            MarkdownText(text: plan)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
                 .frame(maxWidth: .infinity, alignment: .leading)
-                .lineSpacing(4)
-                .background(Theme.surfaceInset.opacity(0.6), in: RoundedRectangle(cornerRadius: Radius.control, style: .continuous))
+                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Hy.well))
                 .textSelection(.enabled)
             HStack(spacing: Spacing.sm) {
                 // Command-Return only: Return must submit revision feedback,
                 // never accidentally approve and execute.
-                Button("Approve & Execute ⌘↩") { onDecision(nil) }
+                Button("Approve and run") { onDecision(nil) }
+                    .help("Approve and run (⌘Return)")
                     .keyboardShortcut(KeyEquivalent.return, modifiers: .command)
                     .buttonStyle(CompactActionButtonStyle(filled: true))
                 TextField("Revise: feedback…", text: $feedback)
@@ -2274,11 +2127,55 @@ struct PlanCard: View {
                 .disabled(feedback.isEmpty)
             }
         }
-        .padding(.horizontal, 16)
-        .padding(.vertical, 14)
-        .padding(.leading, Spacing.sm)
-        .lfTranscriptCard(Theme.accent, radius: Radius.card)
+        .padding(16)
+        .hyRaised(radius: 16)
         .onAppear { if let draftKey { feedback = BotDraftStore.shared.value(for: draftKey) } }
         .onChange(of: feedback) { _, value in if let draftKey { BotDraftStore.shared.set(value, for: draftKey) } }
+    }
+}
+
+/// Code sits on the raised surface: radius 12, a 32 high header with the
+/// language and Copy, 16 padding, 13 / 20 mono.
+struct HyCodeBlock: View {
+    let language: String?
+    let text: String
+    @State private var didCopy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(language.flatMap { $0.isEmpty ? nil : $0.capitalized } ?? "Code")
+                    .hyLabel()
+                Spacer(minLength: 0)
+                Button(didCopy ? "Copied" : "Copy") {
+                    let pasteboard = NSPasteboard.general
+                    pasteboard.clearContents()
+                    pasteboard.setString(text, forType: .string)
+                    didCopy = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.4))
+                        didCopy = false
+                    }
+                }
+                .buttonStyle(HyButtonStyle(kind: .plain, height: 24))
+                .font(.system(size: 11))
+                .accessibilityLabel(didCopy ? "Code copied" : "Copy code")
+            }
+            .padding(.leading, 16)
+            .padding(.trailing, 4)
+            .frame(height: 32)
+            .overlay(alignment: .bottom) { Rectangle().fill(Hy.line).frame(height: 0.5) }
+            ScrollView(.horizontal, showsIndicators: false) {
+                Text(verbatim: text)
+                    .font(.system(size: 13 * CGFloat(Theme.currentTextSize.scale), design: .monospaced))
+                    .lineSpacing(4)
+                    .foregroundStyle(Hy.text)
+                    .textSelection(.enabled)
+                    .padding(16)
+            }
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Hy.oled ? Color.black : Hy.raise))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Hy.line2, lineWidth: 0.5))
     }
 }

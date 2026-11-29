@@ -25,6 +25,9 @@ enum Theme {
     }
     nonisolated(unsafe) static var currentTextSize: AppTextSize = .comfortable
     nonisolated(unsafe) static var currentTypeface: AppTypeface = .sans
+    /// Design captures pin System to the design's #0A84FF instead of
+    /// whatever accent this Mac uses.
+    nonisolated(unsafe) static var pinsSystemAccent = false
 
     /// Palette-driven dynamic color: resolves the CURRENT palette's hex
     // pair for the active appearance on every draw.
@@ -33,11 +36,17 @@ enum Theme {
         dark: KeyPath<AccentPalette.Hexes, UInt32>
     ) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
-            let hexes = currentPalette == .beetRed
-                ? AccentPalette.Hexes(accentLight: 0x7A1F3D, accentDark: 0x9D4E66, brightLight: 0x7A1F3D, brightDark: 0xD6A2B3)
-                : currentPalette.hexes
-            let hex = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-                ? hexes[keyPath: dark] : hexes[keyPath: light]
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            if currentPalette == .system && !pinsSystemAccent {
+                // Follow the macOS accent. The "bright" step lifts it a quarter
+                // toward white in dark so foreground uses keep their contrast.
+                let base = NSColor.controlAccentColor.usingColorSpace(.sRGB) ?? .systemBlue
+                let wantsBright = isDark ? dark == \AccentPalette.Hexes.brightDark
+                                         : light == \AccentPalette.Hexes.brightLight
+                return wantsBright && isDark ? (base.blended(withFraction: 0.25, of: .white) ?? base) : base
+            }
+            let hexes = currentPalette.hexes
+            let hex = isDark ? hexes[keyPath: dark] : hexes[keyPath: light]
             return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
                            green:   CGFloat((hex >> 8) & 0xFF) / 255,
                            blue:    CGFloat(hex & 0xFF) / 255,
@@ -45,53 +54,56 @@ enum Theme {
         })
     }
 
-    // Flat, coordinated content surfaces. Native materials belong to navigation.
-    static var workspaceCanvas: Color { Color.dynamic(light: 0xF6F7F9, dark: 0x191919, oled: 0x000000) }
-    static var navigationSurface: Color { Color.dynamic(light: 0xEEF0F4, dark: 0x151515, oled: 0x000000) }
-    static var headerSurface: Color { workspaceCanvas }
-    static var readingSurface: Color { Color.dynamic(light: 0xFFFFFF, dark: 0x242424, oled: 0x000000) }
-    static var navigationTop: Color { navigationSurface }
-    static var navigationBottom: Color { navigationSurface }
-    static var navigationRowHover: Color { textPrimary.opacity(0.05) }
-    static let textOnSilver = Color.dynamic(light: 0x1B1D24, dark: 0xEFEDEB, oled: 0xECEFF4)
-    static let secondaryOnSilver = Color.dynamic(light: 0x5C6470, dark: 0xAAA7A4, oled: 0xAAB3C1)
-    static let placeholderOnSilver = secondaryOnSilver
+    // Surfaces and text resolve through the hybrid tokens (HybridDesign.swift):
+    // one ground, one raised surface, hairlines, three text tiers.
+    // Reading the appearance registers an observation dependency, so a view
+    // that draws these surfaces refreshes when dark switches to OLED.
+    static var workspaceCanvas: Color { _ = currentAppearance; return Hy.bg }
+    static var navigationSurface: Color { _ = currentAppearance; return Hy.bg }
+    static var headerSurface: Color { _ = currentAppearance; return Hy.bg }
+    static var readingSurface: Color { _ = currentAppearance; return Hy.raise }
+    static var navigationTop: Color { Hy.bg }
+    static var navigationBottom: Color { Hy.bg }
+    static var navigationRowHover: Color { Hy.hover }
+    static let textOnSilver = Hy.text
+    static let secondaryOnSilver = Hy.text2
+    static let placeholderOnSilver = Hy.text3
     static var controlInsert: Color { accent }
     static let textOnControlInsert = Color.white
-    static let structuralDivider = Color.dynamic(light: 0xD9DDE5, dark: 0x383838, oled: 0x363C47)
-    static var bg: Color { workspaceCanvas }
-    static var surface: Color { Color.dynamic(light: 0xFFFFFF, dark: 0x242424, oled: 0x14171C) }
-    static var surfaceInset: Color { Color.dynamic(light: 0xEEF0F4, dark: 0x202020, oled: 0x0B0D11) }
-    static let hairline = structuralDivider
-    static let composerStroke = structuralDivider
+    static let structuralDivider = Hy.line2
+    static var bg: Color { Hy.bg }
+    static var surface: Color { _ = currentAppearance; return Hy.raise }
+    static var surfaceInset: Color { Color.dynamic(light: 0xF2F2F5, dark: 0x161618, oled: 0x0A0A0A) }
+    static let hairline = Hy.line2
+    static let composerStroke = Hy.line2
     static let sidebarWash = Color.clear
-    static var librarySurface: Color { navigationSurface }
-    static let libraryTextPrimary = textOnSilver
-    static let libraryTextSecondary = secondaryOnSilver
-    static let libraryRowHover = textOnSilver.opacity(0.05)
-    static var libraryRowSelected: Color { accent.opacity(0.12) }
+    static var librarySurface: Color { Hy.bg }
+    static let libraryTextPrimary = Hy.text
+    static let libraryTextSecondary = Hy.text2
+    static let libraryRowHover = Hy.hover
+    static var libraryRowSelected: Color { Hy.accentWash }
     static let chromeWash = Color.clear
-    static let textPrimary = textOnSilver
-    static let textSecondary = secondaryOnSilver
-    static let textTertiary = secondaryOnSilver
-    static var sectionSurfaceTop: Color { surface }
-    static var sectionSurface: Color { surface }
-    static var sectionSurfaceBottom: Color { surface }
+    static let textPrimary = Hy.text
+    static let textSecondary = Hy.text2
+    static let textTertiary = Hy.text3
+    static var sectionSurfaceTop: Color { Hy.raise }
+    static var sectionSurface: Color { Hy.raise }
+    static var sectionSurfaceBottom: Color { Hy.raise }
     static var wellSurface: Color { surfaceInset }
-    static let sectionStroke = structuralDivider
-    static let sectionStrokeStrong = structuralDivider
-    static let inkPrimary = textOnSilver
-    static let inkSecondary = secondaryOnSilver
-    static let inkTertiary = secondaryOnSilver
-    static let tintChat = Color.dynamic(light: 0x2F6FB0, dark: 0x6FB2E8, oled: 0x7CBCEF)
-    static let tintCoding = Color.dynamic(light: 0x6A4BB5, dark: 0xB194F0, oled: 0xB99FF4)
-    static let tintVision = Color.dynamic(light: 0x0F7A6B, dark: 0x54C9B4, oled: 0x64D3BE)
-    static let rose = Color.dynamic(light: 0x7A1F3D, dark: 0xD6A2B3)
-    static let positive = Color.dynamic(light: 0x255B34, dark: 0x7FCA92)
-    static let negative = Color.dynamic(light: 0x8E352F, dark: 0xED958B)
-    static let controlStrong = Color.dynamic(light: 0x1B1D24, dark: 0xEFEDEB)
-    static let statusNeutral = secondaryOnSilver
-    static let cardShadow = Color.black.opacity(0.06)
+    static let sectionStroke = Hy.line2
+    static let sectionStrokeStrong = Hy.line2
+    static let inkPrimary = Hy.text
+    static let inkSecondary = Hy.text2
+    static let inkTertiary = Hy.text3
+    static let tintChat = Color.dynamic(light: 0x0062CC, dark: 0x64D2FF)
+    static let tintCoding = Color.dynamic(light: 0x6E4BC9, dark: 0xBF9CFF)
+    static let tintVision = Color.dynamic(light: 0x0F7A6B, dark: 0x63E6BE)
+    static let rose = accentText
+    static let positive = Hy.ok
+    static let negative = Hy.bad
+    static let controlStrong = Hy.text
+    static let statusNeutral = Hy.text3
+    static let cardShadow = Hy.shadow
 
     // Accent — resolved live from the user's palette choice.
     static var accent: Color { paletteColor(light: \.accentLight, dark: \.accentDark) }
@@ -104,9 +116,9 @@ enum Theme {
     static var accentSoft: Color { accent.opacity(0.14) }
 
     static let success = positive
-    static let warning = Color.dynamic(light: 0x72490F, dark: 0xDEB570)
+    static let warning = Hy.warn
     static let danger  = negative
-    static let info    = Color.dynamic(light: 0x2A5578, dark: 0x8AB8DA)
+    static let info    = Color.dynamic(light: 0x0062CC, dark: 0x64D2FF)
 
     // Tint washes — the ONLY opacities views may use for tinted fills and
     // borders, so "washed" surfaces read identically everywhere in the app.
@@ -128,6 +140,7 @@ enum Theme {
     /// not merely the OS one — matching SwiftUI's `preferredColorScheme`.
     @MainActor static func applyAppearance(_ appearance: AppAppearance) {
         currentAppearance = appearance
+        Hy.oled = appearance == .oled
         NSApplication.shared.appearance = switch appearance {
         case .system: nil
         case .light:  NSAppearance(named: .aqua)
@@ -157,7 +170,7 @@ enum Theme {
         // navigation surface; the transcript canvas covers its own area opaque,
         // so nothing else changes. Re-applied with the appearance, so OLED,
         // dark and light each keep their own surface colour.
-        window.backgroundColor = NSColor(Theme.navigationTop)
+        window.backgroundColor = NSColor(Hy.bg)
     }
 }
 
@@ -295,10 +308,10 @@ extension Color {
     /// A color that resolves light/dark from a hex pair with no intermediate
     /// `Color`→`NSColor` round-trip (keeps the sRGB values exact).
     static func dynamic(light: UInt32, dark: UInt32, oled: UInt32? = nil) -> Color {
-        let resolvedDark = Theme.currentAppearance == .oled ? (oled ?? dark) : dark
-        return Color(nsColor: NSColor(name: nil) { appearance in
+        // OLED is read at draw time: a token created in dark still turns black.
+        Color(nsColor: NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            let hex = isDark ? resolvedDark : light
+            let hex = isDark ? (Hy.oled ? (oled ?? dark) : dark) : light
             return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
                            green:   CGFloat((hex >> 8) & 0xFF) / 255,
                            blue:    CGFloat(hex & 0xFF) / 255,

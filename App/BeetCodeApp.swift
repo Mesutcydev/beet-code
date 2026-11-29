@@ -164,7 +164,7 @@ struct BeetCodeApp: App {
                 .environmentObject(appState)
                 .environmentObject(appState.sessions)
                 // A real working minimum: sidebar + chat + docked panel need room.
-                .frame(minWidth: 520, minHeight: 640)
+                .frame(minWidth: 600, minHeight: 480)
                 .preferredColorScheme(AppAppearance.resolved(saved: settings.appearance,
                     override: DesignPreview.appearanceOverride).colorScheme)
                 // Keep AppKit's appearance in sync so Theme's dynamic NSColors
@@ -177,7 +177,9 @@ struct BeetCodeApp: App {
                 // Palette / typeface / text size live in Theme globals that
                 // SwiftUI cannot observe, so mirroring them from a `.task`
                 // would land a frame late and never force a redraw.
-                .modifier(ThemeSync(palette: DesignPreviewScreen.fromLaunchArguments() == nil ? settings.accentPalette : .beetRed,
+                .modifier(ThemeSync(palette: DesignPreviewScreen.fromLaunchArguments() == nil ? settings.accentPalette : .system,
+                                    appearance: AppAppearance.resolved(saved: settings.appearance,
+                                                                       override: DesignPreview.appearanceOverride),
                                     typeface: settings.typeface,
                                     textSize: settings.textSize))
                 .task {
@@ -377,21 +379,26 @@ extension Notification.Name {
 /// resolves a font or color — which is exactly the contract those
 /// `nonisolated(unsafe)` globals document.
 ///
-/// Deliberately does NOT `.id()` the subtree to force a redraw: that would
-/// give `MainWindowView` a new identity and reset every piece of its `@State`,
-/// so changing the accent from inside Settings would close Settings. The
-/// redraw comes from the surfaces that already observe `SettingsStore` —
-/// `MainWindowView` and `SettingsView` both do — which re-create their
-/// children with the new values.
+/// Deliberately does NOT `.id()` this subtree: that would give
+/// `MainWindowView` a new identity and reset its `@State`, so changing the
+/// accent from inside Settings would close Settings. `MainWindowView` keys
+/// its own content on the theme instead, below its state.
 private struct ThemeSync: ViewModifier {
     let palette: AccentPalette
+    let appearance: AppAppearance
     let typeface: AppTypeface
     let textSize: AppTextSize
 
+    /// Returning `content` unchanged let SwiftUI skip this body entirely, so
+    /// the palette, typeface and text size never reached the theme. A real
+    /// modifier keeps the body live; the window's content is re-created by
+    /// `MainWindowView` when any of these change.
     func body(content: Content) -> some View {
+        Theme.pinsSystemAccent = DesignPreviewScreen.fromLaunchArguments() != nil
         Theme.currentPalette = palette
         Theme.currentTypeface = typeface
         Theme.currentTextSize = textSize
-        return content
+        Hy.oled = appearance == .oled
+        return content.tint(Theme.accent)
     }
 }

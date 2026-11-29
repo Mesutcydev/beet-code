@@ -34,7 +34,7 @@ struct VampSearchField: View {
     var onSubmit: (() -> Void)? = nil
     var focus: FocusState<Bool>.Binding? = nil
     var minHeight: CGFloat? = nil
-    var cornerRadius: CGFloat = SidebarMetrics.searchRadius
+    var cornerRadius: CGFloat = 6
     /// Goes on the field itself: an identifier on this composite would land
     /// on the group, where a `textFields` query never looks.
     var identifier: String? = nil
@@ -76,15 +76,16 @@ struct VampSearchField: View {
                 .accessibilityLabel("Clear search")
             }
         }
-        .padding(.horizontal, SidebarMetrics.searchPadding)
-        .frame(height: minHeight ?? Chrome.searchHeight)
+        .padding(.horizontal, 12)
+        .frame(height: minHeight ?? 32)
         .background(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .fill(Instrument.recessFill.opacity(0.85)))
+                .fill(Hy.oled ? Color.clear : Hy.hover))
         .overlay(
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                .strokeBorder(focused ? Instrument.accentOrange : Instrument.seam.opacity(0.7),
-                              lineWidth: focused ? 1 : 0.75))
+                .strokeBorder(focused ? Hy.accent.opacity(0.7) : (Hy.oled ? Hy.line2 : Hy.line),
+                              lineWidth: focused ? 1.5 : 0.5))
+        .animation(Hy.Motion.hover, value: focused)
     }
 }
 
@@ -143,16 +144,16 @@ extension View {
     func vampField(height: CGFloat = Chrome.buttonHeight) -> some View {
         self
             .textFieldStyle(.plain)
-            .font(.app(size: 12.5 ))
-            .foregroundStyle(Instrument.ink)
-            .padding(.horizontal, 10)
+            .font(.system(size: 13))
+            .foregroundStyle(Hy.text)
+            .padding(.horizontal, 12)
             .frame(minHeight: height)
             .background(
-                RoundedRectangle(cornerRadius: Chrome.buttonRadius, style: .continuous)
-                    .fill(Instrument.recessFill.opacity(0.85)))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Hy.oled ? Color.clear : Hy.hover))
             .overlay(
-                RoundedRectangle(cornerRadius: Chrome.buttonRadius, style: .continuous)
-                    .strokeBorder(Instrument.seam.opacity(0.7), lineWidth: 0.75))
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Hy.oled ? Hy.line2 : Hy.line, lineWidth: 0.5))
     }
 }
 

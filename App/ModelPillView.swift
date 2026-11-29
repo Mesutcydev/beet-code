@@ -13,6 +13,7 @@ struct ModelSelectionPill: View {
     @EnvironmentObject private var appState: AppState
     @ObservedObject private var settings = SettingsStore.shared
     @State private var showPopover = false
+    @State private var hovering = false
     /// Caps only the label's width, so a fixed-bay composer can truncate a long
     /// model name without the pill claiming the rest of the strip.
     var maxLabelWidth: CGFloat?
@@ -31,15 +32,28 @@ struct ModelSelectionPill: View {
         Button {
             showPopover = true
         } label: {
-            HStack(spacing: 6) {
-                Image(systemName: "cpu").font(.system(size: 13))
-                Text(label).font(.system(size: 13, weight: .medium)).lineLimit(1)
+            // Quiet like the controls around it: a status dot, the model's
+            // name (truncated only when the row has no room), a chevron.
+            HStack(spacing: 8) {
+                Circle().fill(statusColor).frame(width: 6, height: 6)
+                Text(label)
+                    .font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(hovering || !appState.isModelReady ? Hy.text : Hy.text2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
                     .frame(maxWidth: maxLabelWidth, alignment: .leading)
-                Image(systemName: "chevron.down").font(.system(size: 9))
-            }.foregroundStyle(Theme.textPrimary).padding(.horizontal, 8).frame(height: 32)
-                .background(Theme.surfaceInset, in: RoundedRectangle(cornerRadius: 6))
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 9, weight: .semibold))
+                    .foregroundStyle(Hy.text3)
+            }
+            .padding(.horizontal, 10)
+            .frame(height: 32)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(hovering ? Hy.hover : .clear))
+            .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .onHover { hovering = $0 }
+        .animation(Hy.Motion.hover, value: hovering)
         .help(tooltip)
         .accessibilityLabel("Active model: \(label)")
         .popover(isPresented: $showPopover, arrowEdge: .top) {

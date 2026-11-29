@@ -41,25 +41,21 @@ struct ChatInputWell: View {
     /// Measured content width of the composer; drives the key-row layout.
     @State private var availableWidth: CGFloat = 800
 
+    /// Theater's composer: mode tabs on top, one raised card, a flat
+    /// progress line while the agent runs, the hint underneath.
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            if !store.attachments.isEmpty { attachmentLane }
-            editor
-            keyRow
-            composerNoteRow
+        VStack(alignment: .leading, spacing: 8) {
+            if !store.attachments.isEmpty {
+                attachmentLane.transition(.hyRise)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                modeTabs
+                card
+            }
+            hintRow
         }
+        .animation(Hy.Motion.spring, value: store.attachments.map(\.id))
         .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { availableWidth = $0 }
-        .padding(.horizontal, 12)
-        .padding(.vertical, 10)
-        .frame(maxWidth: .infinity, alignment: .topLeading)
-        .frame(minHeight: ChatFrameMetrics.inputMinHeight, alignment: .topLeading)
-        .background(Theme.surface, in: RoundedRectangle(cornerRadius: 14))
-        .overlay {
-            RoundedRectangle(cornerRadius: 14).strokeBorder(editorFocused ? Theme.accent : Theme.hairline,
-                                                           lineWidth: editorFocused ? 1.5 : 1)
-        }
-        .contentShape(Rectangle())
-        .defaultFocus($editorFocused, true)
         // Ask the resident engine once per attachment change whether images
         // reach it as pixels (projector loaded) or as a sidecar description.
         .task(id: store.attachments.map(\.id)) {
@@ -69,43 +65,186 @@ struct ChatInputWell: View {
             }
             engineSeesImages = await appState.engine.supportsImageInput
         }
+        // The window's first key view would otherwise be the deck's search
+        // field; the composer is where a new window should start.
+        .task {
+            try? await Task.sleep(for: .milliseconds(200))
+            editorFocused = true
+        }
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Message composer")
     }
 
-    /// One supporting row under the editor: what you are sending WITH on the
-    /// leading side (attachments, model, mode), and the single primary action
-    /// on the trailing side. Narrow widths fold the secondary menus into one
-    /// native menu rather than wrapping into a second row — send and the
-    /// current model never leave the surface.
-    private var keyRow: some View {
-        let populated = !store.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        return VStack(spacing: 8) {
-            HStack(spacing: 8) {
-                sourceMarks
-                ModelSelectionPill(maxLabelWidth: compactRow ? 85 : 160, plainStyle: true)
-                    .layoutPriority(1)
-                Spacer(minLength: 4)
-                projectIcon
-                toolsIcon
-                if !compactRow && !controller.isRunning { modeTextKey }
-                if !controller.isRunning || !populated { sendKey }
-            }
-            if controller.isRunning && populated {
-                HStack(spacing: 8) {
-                    Text("Working").font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-                    Spacer(minLength: 0)
-                    Menu {
-                        Button("Steer current work") { _ = store.steer() }.disabled(!store.canSteer)
-                    } label: { Image(systemName: "ellipsis") }
-                    .menuIndicator(.hidden).frame(width: 24).accessibilityLabel("Follow-up options")
-                    Button("Queue follow-up") { _ = store.queue() }
-                        .buttonStyle(.borderedProminent).disabled(!store.canQueue)
-                        .accessibilityIdentifier("queue-follow-up")
-                    sendKey
-                }
+    private enum ComposerMode: String, CaseIterable, Identifiable {
+        case auto = "Auto", plan = "Plan", goal = "Goal"
+        var id: String { rawValue }
+        var help: String {
+            switch self {
+            case .auto: AgentMode.auto.help
+            case .plan: "Propose a plan and wait for your approval before working."
+            case .goal: AgentMode.goal.help
             }
         }
+    }
+
+    private var currentMode: ComposerMode {
+        if settings.agentMode == .goal { return .goal }
+        return settings.planMode ? .plan : .auto
+    }
+
+    private func select(_ mode: ComposerMode) {
+        switch mode {
+        case .auto: settings.agentMode = .auto; settings.planMode = false
+        case .plan: settings.agentMode = .auto; settings.planMode = true
+        case .goal: settings.agentMode = .goal; settings.planMode = false
+        }
+    }
+
+    /// Tabs 32 high, the chosen one 36 and joined to the card below it.
+    private var modeTabs: some View {
+        HStack(alignment: .bottom, spacing: 4) {
+            ForEach(ComposerMode.allCases) { mode in
+                let on = currentMode == mode
+                Button { withAnimation(Hy.Motion.spring) { select(mode) } } label: {
+                    Text(mode.rawValue)
+                        .font(.system(size: 13, weight: .semibold))
+                        .foregroundStyle(on ? Hy.text : Hy.text2)
+                        .padding(.horizontal, compactRow ? 12 : 16)
+                        .frame(height: on ? 36 : 32)
+                        .background(UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12, style: .continuous)
+                            .fill(on ? Hy.raise : .clear))
+                        .overlay(UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12, style: .continuous)
+                            .strokeBorder(on ? Hy.line2 : .clear, lineWidth: 0.5)
+                            .mask(alignment: .top) { Rectangle().padding(.bottom, 1) })
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .help(mode.help)
+                .accessibilityLabel("\(mode.rawValue) mode")
+                .accessibilityAddTraits(on ? [.isSelected] : [])
+            }
+        }
+        .frame(height: 36, alignment: .bottom)
+        .padding(.leading, 16)
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel("Mode")
+    }
+
+    private var card: some View {
+        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
+        return VStack(alignment: .leading, spacing: 8) {
+            editor
+                .padding(.horizontal, 8)
+                .padding(.vertical, 4)
+                .frame(minHeight: 56, alignment: .topLeading)
+            keyRow
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .topLeading)
+        .background(shape.fill(Hy.raise))
+        .overlay(shape.strokeBorder(Hy.line2, lineWidth: 0.5).allowsHitTesting(false))
+        .overlay(alignment: .top) { progressLine }
+        .background {
+            // Focus: a 3.5 pt accent halo outside the card.
+            shape.stroke(Hy.accent.opacity(editorFocused ? 0.45 : 0), lineWidth: 7)
+                .padding(-1)
+                .animation(Hy.Motion.out(Hy.Motion.t3), value: editorFocused)
+        }
+        .shadow(color: Hy.shadow, radius: 12, y: 8)
+        .contentShape(shape)
+        .onTapGesture { editorFocused = true }
+        .defaultFocus($editorFocused, true)
+    }
+
+    private var isWaiting: Bool {
+        controller.pendingApproval != nil || controller.pendingQuestion != nil || controller.pendingPlan != nil
+    }
+
+    /// A 2 pt indeterminate line across the top while the agent works; amber
+    /// and slower while it waits for you.
+    @ViewBuilder
+    private var progressLine: some View {
+        if controller.isRunning || isWaiting {
+            HyIndeterminateLine(color: isWaiting ? Hy.warn : Hy.accent, period: isWaiting ? 2.6 : 1.6)
+                .frame(height: 2)
+                .padding(.horizontal, 24)
+                .transition(.opacity)
+        }
+    }
+
+    /// One row under the draft: attach, context and model on the leading side,
+    /// the context ring and the single primary action on the trailing side.
+    private var keyRow: some View {
+        let populated = !store.prompt.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+        // One family of quiet 32 pt controls on one line: what the message
+        // carries on the left, the model in the middle taking the free width,
+        // then the turn's options, the context ring and the one action.
+        return HStack(spacing: 4) {
+            Button(action: attachFiles) { Image(systemName: "plus") }
+                .buttonStyle(HyIconButtonStyle(size: 32, radius: 8))
+                .help("Attach files")
+                .accessibilityLabel("Attach files")
+            Button { showsTurnContext = true } label: { Image(systemName: "at") }
+                .buttonStyle(HyIconButtonStyle(size: 32, radius: 8, isOn: showsTurnContext))
+                .help("Roles and context for this turn")
+                .accessibilityLabel("Context")
+                .popover(isPresented: $showsTurnContext) { IntentPicker(store: store).background(Hy.raise) }
+            ModelSelectionPill(plainStyle: true)
+                .layoutPriority(1)
+            Spacer(minLength: 4)
+            projectIcon
+            toolsIcon
+            if !compactRow { contextRing.padding(.horizontal, 4) }
+            if controller.isRunning && populated {
+                Button { _ = store.queue() } label: { Text("Queue") }
+                    .buttonStyle(HyButtonStyle(kind: .tint))
+                    .disabled(!store.canQueue)
+                    .help("Queue this follow-up; it runs when the current turn finishes")
+                    .accessibilityIdentifier("queue-follow-up")
+                    .contextMenu {
+                        Button("Steer current work") { _ = store.steer() }.disabled(!store.canSteer)
+                    }
+            }
+            sendKey
+        }
+    }
+
+    private var contextRing: some View {
+        let fraction = min(1, max(0, store.estimate.utilization ?? 0))
+        return HStack(spacing: 4) {
+            ZStack {
+                Circle().stroke(Hy.line2, lineWidth: 2)
+                Circle().trim(from: 0, to: fraction)
+                    .stroke(fraction > 0.85 ? Hy.warn : Hy.text2, style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+            }
+            .frame(width: 14, height: 14)
+            Text(HyAgentLane.tokens(store.estimate.requestTokens))
+                .font(.system(size: 11))
+                .foregroundStyle(Hy.text3)
+                .monospacedDigit()
+        }
+        .help(store.estimate.contextWindow.map { "≈\(store.estimate.requestTokens) of \($0) context tokens" }
+              ?? "≈\(store.estimate.requestTokens) tokens")
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("About \(store.estimate.requestTokens) tokens in context")
+    }
+
+    /// The composer's honest status line, or the key hint when nothing is wrong.
+    private var hintRow: some View {
+        Text(composerNote ?? keyHint)
+            .font(.system(size: 11))
+            .foregroundStyle(composerNote != nil && composerNoteIsFault ? Hy.warn : Hy.text3)
+            .lineLimit(1)
+            .truncationMode(.tail)
+            .frame(maxWidth: .infinity)
+            .frame(height: 16)
+            .accessibilityLabel(composerNote.map { "Composer status: \($0)" } ?? keyHint)
+    }
+
+    private var keyHint: String {
+        if controller.isRunning { return "Esc stops · ⌘. stops from anywhere" }
+        return settings.enterSends ? "Return sends · ⇧Return adds a line" : "⌘Return sends · Return adds a line"
     }
 
     /// Below this the menus collapse; the editor still needs its full width.
@@ -113,43 +252,17 @@ struct ChatInputWell: View {
         availableWidth < ChatFrameMetrics.keyRowCompactWidth
     }
 
-    /// The tool and project menus, folded into one native menu when the
-    /// composer is narrow.
-    private var supportingMenu: some View {
-        Menu {
-            Button("Tools…", systemImage: "wrench.and.screwdriver") {
-                NotificationCenter.default.postWorkspace(name: .openAppSettings, object: nil, windowID: workspaceWindowID)
-            }
-            Button("Open project…", systemImage: "folder") {
-                NotificationCenter.default.postWorkspace(name: .openWorkspace, object: nil, windowID: workspaceWindowID)
-            }
-            Button("Review changed files", systemImage: "doc.text.magnifyingglass") {
-                NotificationCenter.default.postWorkspace(name: .gitDiff, object: nil, windowID: workspaceWindowID)
-            }
-        } label: {
-            Label("More", systemImage: "ellipsis")
-        }
-        .menuIndicator(.hidden)
-        .labelStyle(.iconOnly)
-        .frame(width: 24)
-        .help("More composer actions")
-    }
-
-    /// Attachments: what the message carries, so it leads the row.
-    private var sourceMarks: some View {
-        sourceIcon("paperclip", help: "Attach files") { attachFiles() }
-    }
-
     private var editor: some View {
         TextField("", text: Binding(get: { store.prompt }, set: { store.prompt = $0 }),
-                  prompt: Text("What's on your mind?")
-                      .foregroundStyle(Theme.placeholderOnSilver),
+                  prompt: Text(controller.isRunning ? "Add a follow-up…" : "Ask Vamp to build, fix or explain…")
+                      .foregroundStyle(Hy.text3),
                   axis: .vertical)
             .textFieldStyle(.plain)
-            .lineLimit(1...6)
+            .lineLimit(2...8)
             .fixedSize(horizontal: false, vertical: true)
-            .font(.appUI(size: 15))
-            .foregroundStyle(Instrument.ink)
+            .font(.system(size: 16))
+            .lineSpacing(4)
+            .foregroundStyle(Hy.text)
             .frame(maxWidth: .infinity, alignment: .topLeading)
             .accessibilityLabel("Task description")
             .focused($editorFocused)
@@ -183,21 +296,6 @@ struct ChatInputWell: View {
             }
     }
 
-    /// The composer's honest status line. `ComposerStore` already computed why a
-    /// send is blocked and whether a follow-up can be queued, but no view read
-    /// either value: a dimmed Send explained nothing and a queued follow-up was
-    /// indistinguishable from a dropped one.
-    @ViewBuilder
-    private var composerNoteRow: some View {
-        if let note = composerNote {
-            Text(note)
-                .font(.appUI(size: 11))
-                .foregroundStyle(composerNoteIsFault ? Theme.warning : Theme.textSecondary)
-                .fixedSize(horizontal: false, vertical: true)
-                .accessibilityLabel("Composer status: \(note)")
-        }
-    }
-
     private var composerNote: String? {
         if controller.isRunning {
             if let blocked = store.runningActionBlocker { return blocked }
@@ -226,26 +324,24 @@ struct ChatInputWell: View {
         !controller.isRunning && store.sendBlocker != nil
     }
 
-    /// Attachments occupy their own lane above the draft, never over it.
+    /// Attachments ride above the card as 32 high chips.
     private var attachmentLane: some View {
         ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 6) {
+            HStack(spacing: 8) {
                 ForEach(store.attachments) { attachment in
-                    HStack(spacing: 5) {
-                        Image(systemName: attachment.isImage ? "photo" : "doc.text")
-                            .font(.system(size: 9, weight: .medium))
+                    HStack(spacing: 8) {
+                        Image(systemName: attachment.isImage ? "photo" : "doc")
+                            .font(.system(size: 12))
+                            .foregroundStyle(Hy.text2)
                         Text(attachment.name)
-                            .font(.system(size: 10.5))
+                            .font(.system(size: 13))
+                            .foregroundStyle(Hy.text)
                             .lineLimit(1)
+                            .truncationMode(.middle)
                         if attachment.isImage {
-                            // Say what will actually happen to the picture:
-                            // "vision" = the model sees the bytes, "described"
-                            // = a sidecar or BYOK model summarises it first.
                             Text(engineSeesImages ? "vision" : "described")
-                                .font(.system(size: 9, weight: .semibold))
-                                .foregroundStyle(engineSeesImages
-                                                 ? Theme.positive
-                                                 : Theme.textSecondary)
+                                .font(.system(size: 11, weight: .semibold))
+                                .foregroundStyle(engineSeesImages ? Hy.ok : Hy.text3)
                                 .accessibilityLabel(engineSeesImages
                                     ? "This model sees the image directly"
                                     : "This model receives a text description of the image")
@@ -253,43 +349,20 @@ struct ChatInputWell: View {
                         Button {
                             store.attachments.removeAll { $0.id == attachment.id }
                         } label: {
-                            Image(systemName: "xmark")
-                                .font(.system(size: 7, weight: .bold))
+                            Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
                         }
-                        .buttonStyle(.plain)
+                        .buttonStyle(HyIconButtonStyle(size: 24, radius: 6))
                         .accessibilityLabel("Remove \(attachment.name)")
                     }
-                    .foregroundStyle(Instrument.engraved)
-                    .padding(.horizontal, 8)
-                    .frame(height: 20)
-                    .background(Capsule().fill(Color.black.opacity(0.08)))
-                    .overlay(Capsule().strokeBorder(Instrument.seam.opacity(0.5), lineWidth: 0.5))
+                    .padding(.leading, 12)
+                    .padding(.trailing, 4)
+                    .frame(height: 32)
+                    .hyRaised(radius: 8, shadow: false)
                 }
             }
             .padding(.horizontal, 1)
         }
-        .frame(height: 24)
-    }
-
-    /// Frameless glyph control: the source and voice actions are plain marks
-    /// on the page, not keys — no face, no frame, only the icon.
-    private func sourceIcon(_ systemName: String, help: String,
-                            disabled: Bool = false,
-                            action: @escaping () -> Void) -> some View {
-        Button(action: action) {
-            Image(systemName: systemName)
-                .font(.system(size: InstrumentScale.markGlyph, weight: .medium))
-                .foregroundStyle(disabled
-                                 ? Instrument.engraved.opacity(0.45)
-                                 : Instrument.inkSecondary)
-                .frame(width: InstrumentScale.mark, height: InstrumentScale.mark)
-                .contentShape(Rectangle())
-        }
-        .buttonStyle(ToolbarMarkPressStyle())
-        .disabled(disabled)
-        .lfHoverLift()
-        .help(help)
-        .accessibilityLabel(help)
+        .frame(height: 34)
     }
 
     /// Tools menu as a page mark: the same options the top bar used to hold.
@@ -302,16 +375,9 @@ struct ChatInputWell: View {
             Divider()
             Toggle("Mac control", isOn: $settings.computerControlEnabled)
             Toggle("Plan before working", isOn: $settings.planMode)
-            Button("Roles & context…") { showsTurnContext = true }
-            ForEach(AgentMode.allCases) { mode in
-                Button { settings.agentMode = mode } label: {
-                    Label(mode.label, systemImage: settings.agentMode == mode ? "checkmark" : mode.icon)
-                }
-            }
-        } label: { Image(systemName: "slider.horizontal.3").frame(width: 28, height: 32) }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        } label: { Image(systemName: "slider.horizontal.3") }
+        .menuStyle(.button).buttonStyle(HyIconButtonStyle(size: 32, radius: 8)).menuIndicator(.hidden).fixedSize()
         .help("Task options").accessibilityLabel("Task options")
-        .popover(isPresented: $showsTurnContext) { IntentPicker(store: store).background(Theme.surface) }
     }
 
     private var projectIcon: some View {
@@ -327,17 +393,10 @@ struct ChatInputWell: View {
             }
         } label: {
             Image(systemName: controller.workspaceURL == nil ? "folder.badge.plus" : "folder")
-                .frame(width: 28, height: 32)
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden)
+        .menuStyle(.button).buttonStyle(HyIconButtonStyle(size: 32, radius: 8)).menuIndicator(.hidden).fixedSize()
         .help(controller.workspaceURL?.path ?? "Add project context")
         .accessibilityLabel("Project: \(controller.workspaceURL?.lastPathComponent ?? "None")")
-    }
-
-    private var modeTextKey: some View {
-        Text(settings.agentMode.label)
-            .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
-            .help("Change the assistant mode in Task options")
     }
 
     /// The page's primary action: send while idle, stop while running. It
@@ -345,21 +404,39 @@ struct ChatInputWell: View {
     /// The one primary action, in the system's own prominent button style —
     /// AppKit draws its fill, focus ring, and disabled state.
     private var sendKey: some View {
-        Button {
-            if controller.isRunning { controller.stop() } else { _ = store.submit() }
+        let running = controller.isRunning
+        let off = !running && !store.canSend
+        return Button {
+            if running { controller.stop() } else { _ = store.submit() }
         } label: {
-            Image(systemName: controller.isRunning ? "stop.fill" : "arrow.up")
-                .font(.system(size: 13, weight: .semibold))
-                .contentTransition(.symbolEffect(.replace))
-                .frame(width: 22, height: 24)
+            ZStack {
+                if running {
+                    RoundedRectangle(cornerRadius: 1.5, style: .continuous)
+                        .frame(width: 10, height: 10)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                } else {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 14, weight: .bold))
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                }
+            }
+            .foregroundStyle(running ? Hy.bg : (off ? Hy.text3 : Color.white))
+            .frame(width: 32, height: 32)
+            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(running ? Hy.text : (off ? (Hy.oled ? Color.clear : Hy.sel) : Hy.accent)))
+            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .strokeBorder(off && Hy.oled ? Hy.line2 : .clear, lineWidth: 0.5))
+            .rotationEffect(.degrees(running ? 0 : 0))
+            .contentShape(Rectangle())
         }
-        .buttonStyle(.borderedProminent)
-        .controlSize(.regular)
+        .buttonStyle(HySendPressStyle())
+        .animation(Hy.Motion.spring, value: running)
+        .animation(Hy.Motion.hover, value: off)
         // No `.defaultAction`: Return belongs to the editor, which honours the
         // user's send-key preference and never dispatches on marked text.
-        .disabled(!controller.isRunning && !store.canSend)
-        .help(controller.isRunning ? "Stop (Esc)" : "Send")
-        .accessibilityLabel(controller.isRunning ? "Stop" : "Send")
+        .disabled(off)
+        .help(running ? "Stop (Esc)" : "Send")
+        .accessibilityLabel(running ? "Stop" : "Send")
     }
 
     private func attachFiles() {
@@ -375,4 +452,62 @@ struct ChatInputWell: View {
     /// responsive while a paste or fast typing burst arrives; validation and
     /// persistence catch up once the value settles.
 
+}
+
+/// Send press: 1.06 on hover, 0.92 down, a small overshoot back.
+struct HySendPressStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        HySendPressBody(configuration: configuration)
+    }
+}
+
+private struct HySendPressBody: View {
+    let configuration: ButtonStyleConfiguration
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        configuration.label
+            .scaleEffect(reduceMotion ? 1 : (configuration.isPressed ? 0.92 : (hovering && isEnabled ? 1.06 : 1)))
+            .animation(Hy.Motion.spring, value: configuration.isPressed)
+            .animation(Hy.Motion.spring, value: hovering)
+            .onHover { hovering = $0 }
+    }
+}
+
+/// Icon-only below the compact width, icon and title above it.
+struct CompactLabelStyle: LabelStyle {
+    var iconOnly: Bool
+    func makeBody(configuration: Configuration) -> some View {
+        HStack(spacing: 4) {
+            configuration.icon.font(.system(size: 12, weight: .medium))
+            if !iconOnly { configuration.title }
+        }
+    }
+}
+
+/// A 24 % segment sliding across a 2 pt track: the running signal.
+struct HyIndeterminateLine: View {
+    var color: Color
+    var period: Double
+    @State private var phase: CGFloat = 0
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        GeometryReader { proxy in
+            Capsule()
+                .fill(color)
+                .frame(width: proxy.size.width * 0.24)
+                .offset(x: reduceMotion ? proxy.size.width * 0.38 : (phase * 1.24 - 0.24) * proxy.size.width)
+        }
+        .clipShape(Capsule())
+        .onAppear {
+            guard !reduceMotion else { return }
+            withAnimation(.timingCurve(0.45, 0, 0.55, 1, duration: period).repeatForever(autoreverses: false)) {
+                phase = 1
+            }
+        }
+        .accessibilityHidden(true)
+    }
 }

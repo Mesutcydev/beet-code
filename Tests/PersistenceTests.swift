@@ -243,11 +243,26 @@ final class SettingsStoreTests: XCTestCase {
         defaults.set(true, forKey: "appearanceDefaultMigration.v1")
         let store = SettingsStore(defaults: defaults, persistentDomainName: suite)
         XCTAssertEqual(store.appearance, .dark)
-        XCTAssertEqual(store.accentPalette, .graphite)
+        // The implicit Graphite default moves to the hybrid System accent once.
+        XCTAssertEqual(store.accentPalette, .system)
         XCTAssertEqual(SettingsStore(defaults: defaults, persistentDomainName: suite).appearance, .dark)
     }
 
-    func testNewStoreDefaultsToSystemAndBurgundy() {
+    func testHybridAccentMigrationKeepsAnExplicitPalette() {
+        let (defaults, suite) = isolatedDefaults()
+        defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set(AccentPalette.ocean.rawValue, forKey: "accentPalette")
+        XCTAssertEqual(SettingsStore(defaults: defaults, persistentDomainName: suite).accentPalette, .ocean)
+
+        defaults.set(AccentPalette.beetRed.rawValue, forKey: "accentPalette")
+        defaults.removeObject(forKey: "hybrid.accent-default.v1")
+        XCTAssertEqual(SettingsStore(defaults: defaults, persistentDomainName: suite).accentPalette, .system)
+        // Runs once: a later explicit Beet choice stays.
+        defaults.set(AccentPalette.beetRed.rawValue, forKey: "accentPalette")
+        XCTAssertEqual(SettingsStore(defaults: defaults, persistentDomainName: suite).accentPalette, .beetRed)
+    }
+
+    func testNewStoreDefaultsToSystemAppearanceAndAccent() {
         let (defaults, suite) = isolatedDefaults()
         defer { defaults.removePersistentDomain(forName: suite) }
 
@@ -255,7 +270,7 @@ final class SettingsStoreTests: XCTestCase {
 
         XCTAssertEqual(store.appearance, .system)
         XCTAssertEqual(store.textSize, .comfortable)
-        XCTAssertEqual(store.accentPalette, .beetRed)
+        XCTAssertEqual(store.accentPalette, .system)
         XCTAssertFalse(store.computerControlEnabled)
         XCTAssertFalse(store.remoteMacControlEnabled)
         XCTAssertFalse(store.remoteMacUnlockEnabled)

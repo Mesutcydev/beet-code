@@ -579,12 +579,30 @@ enum ModelCatalog {
         return dir.appendingPathComponent("UserModels.json")
     }
 
+    private static let userCatalogCacheLock = NSLock()
+    nonisolated(unsafe) private static var cachedUserModels: (mtime: Date?, models: [CatalogModel])?
+
     static func loadUserModels() -> [CatalogModel] {
-        guard let data = try? Data(contentsOf: userCatalogURL) else { return [] }
+        let url = userCatalogURL
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+        if let hit = userCatalogCacheLock.withLock({ () -> [CatalogModel]? in
+            guard let cached = cachedUserModels, cached.mtime == mtime else { return nil }
+            return cached.models
+        }) {
+            return hit
+        }
+        guard let data = try? Data(contentsOf: url) else {
+            userCatalogCacheLock.withLock { cachedUserModels = (nil, []) }
+            return []
+        }
         do {
             let models = try JSONDecoder().decode([CatalogModel].self, from: data)
             let repaired = models.map(repairUserModel)
-            if repaired != models { saveUserModels(repaired) }
+            if repaired != models {
+                saveUserModels(repaired)
+            } else {
+                userCatalogCacheLock.withLock { cachedUserModels = (mtime, repaired) }
+            }
             return repaired
         } catch {
             Log.app.error("User model catalog failed to decode: \(String(describing: error), privacy: .public)")
@@ -621,8 +639,11 @@ enum ModelCatalog {
     }
 
     static func saveUserModels(_ models: [CatalogModel]) {
+        let url = userCatalogURL
         guard let data = try? JSONEncoder().encode(models) else { return }
-        try? data.write(to: userCatalogURL, options: .atomic)
+        try? data.write(to: url, options: .atomic)
+        let mtime = (try? FileManager.default.attributesOfItem(atPath: url.path)[.modificationDate]) as? Date
+        userCatalogCacheLock.withLock { cachedUserModels = (mtime, models) }
     }
 
     static var all: [CatalogModel] {

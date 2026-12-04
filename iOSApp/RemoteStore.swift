@@ -1,5 +1,6 @@
 import Foundation
 import Observation
+import SwiftUI
 
 struct PairedBeetCodeComputer: Codable, Identifiable, Equatable {
     let id: UUID
@@ -571,7 +572,7 @@ final class RemoteStore {
         do {
             let response = try await client.unloadModel(loadedLocalModel.id)
             try requireConnection(generation)
-            guard response.accepted else { return false }
+            guard response.isAccepted else { return false }
             self.loadedLocalModel = nil
             await loadStartModels()
             return isCurrentConnection(generation)
@@ -1011,7 +1012,7 @@ final class RemoteStore {
             if send { response = try await client.sendQueuedTask(taskID, sessionID: sessionID) }
             else { response = try await client.cancelQueuedTask(taskID, sessionID: sessionID) }
             try requireConnection(generation)
-            guard response.accepted else { throw RemoteClientError.invalidResponse }
+            guard response.isAccepted else { throw RemoteClientError.invalidResponse }
             await refreshAfterAcceptance(generation: generation)
             return isCurrentConnection(generation)
         } catch {
@@ -1497,6 +1498,47 @@ final class RemoteStore {
         }
     }
 
+    func requestControlKeyframe() async {
+        guard let client else { return }
+        await client.requestControlKeyframe()
+    }
+
+    func handleScenePhase(_ phase: ScenePhase) {
+        switch phase {
+        case .background:
+            pollingTask?.cancel()
+            pollingTask = nil
+            sessionStreamTask?.cancel()
+            sessionStreamTask = nil
+            sessionStreamPhase = .stopped
+            sessionStreamLastActivity = nil
+        case .active:
+            guard client != nil, !requiresPairing else { return }
+            if pollingTask == nil { startPolling() }
+            if let id = selectedSession?.id, sessionStreamTask == nil {
+                startSessionStream(id: id)
+            }
+            Task { try? await refresh() }
+        case .inactive:
+            break
+        @unknown default:
+            break
+        }
+    }
+
+    func deselectSession(id: UUID) {
+        guard requestedSessionID == id || selectedSession?.id == id else { return }
+        selectionGeneration &+= 1
+        requestedSessionID = nil
+        sessionStreamTask?.cancel()
+        sessionStreamTask = nil
+        sessionStreamPhase = .stopped
+        sessionStreamLastActivity = nil
+        selectedSessionRevision = nil
+        selectedSession = nil
+        selectedSessionError = nil
+    }
+
     @discardableResult
     private func applySessionDetail(_ detail: RemoteSessionDetail) -> Bool {
         guard requestedSessionID == detail.id else { return false }
@@ -1506,6 +1548,10 @@ final class RemoteStore {
         ) else { return false }
         selectedSessionRevision = detail.revision ?? selectedSessionRevision
         selectedSession = detail
+        if !isUpdatingAccess {
+            if let agentMode = detail.agentMode { autoMode = (agentMode == "auto") }
+            if let full = detail.fullAccess { fullAccess = full }
+        }
         return true
     }
 

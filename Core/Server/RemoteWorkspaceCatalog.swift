@@ -163,7 +163,10 @@ enum RemoteWorkspaceCatalog {
         if isUserProjectRoot(unresolved, home: home) || isUserProjectRoot(real, home: home) {
             return false
         }
-        if isBeetCodeSupport(unresolved, home: home) || isBeetCodeSupport(real, home: home) {
+        // Only isolated BotComputer workspaces under Application Support may be
+        // opened remotely — never encrypted Sessions/, Keychain metadata, or
+        // the root Application Support/BeetCode directory itself.
+        if isBotComputerWorkspace(unresolved, home: home) || isBotComputerWorkspace(real, home: home) {
             return false
         }
         for name in sensitiveHomeNames {

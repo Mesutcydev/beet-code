@@ -28,8 +28,17 @@ final class BotRunRuntimeHandle {
             .sink { [weak self, weak coordinator] phase, finish, output in
                 // One terminal sync per runtime; anything after it is stale.
                 guard let self, let coordinator, !terminalDelivered else { return }
+                // AgentSessionController clears `streamingText` before assigning
+                // `finishReason`, so fall back to the final committed assistant
+                // message when delivering terminal output to the coordinator.
+                let resolvedOutput: String
+                if finish != nil, output.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                    resolvedOutput = controller.lastAssistantText ?? output
+                } else {
+                    resolvedOutput = output
+                }
                 coordinator.sync(
-                    runID: runID, phase: phase, finish: finish, output: output,
+                    runID: runID, phase: phase, finish: finish, output: resolvedOutput,
                     trace: finish == nil ? [] : controller.botToolTrace)
                 guard finish != nil else { return }
                 terminalDelivered = true
@@ -40,6 +49,16 @@ final class BotRunRuntimeHandle {
 }
 
 extension AgentSessionController {
+    /// Final committed assistant text in the transcript, if any.
+    var lastAssistantText: String? {
+        for item in transcript.reversed() {
+            if case .assistant(let text) = item.kind,
+               !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+                return text
+            }
+        }
+        return nil
+    }
     /// This session's finished tool calls, in order, for bot evidence.
     var botToolTrace: [BotToolTrace] {
         var calls: [UUID: ToolInvocation] = [:]

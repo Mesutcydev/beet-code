@@ -71,8 +71,8 @@ targets:
       properties:
         CFBundleDisplayName: "Vamp Assistant"
         CFBundleIconName: AppIcon
-        CFBundleShortVersionString: "0.10.58"
-        CFBundleVersion: "137"
+        CFBundleShortVersionString: "$(MARKETING_VERSION)"
+        CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         SUFeedURL: https://mesutcydev.github.io/vamp-assistant/appcast.xml
         SUPublicEDKey: "yjY7zlQpF4bDqZV/vVo21Am1NKtAFnypz2szzMvU4cc="
         SUEnableAutomaticChecks: true
@@ -88,6 +88,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.beetcode.app
         PRODUCT_NAME: "Vamp Assistant"
         PRODUCT_MODULE_NAME: BeetCode
+        MARKETING_VERSION: "0.10.59"
+        CURRENT_PROJECT_VERSION: "138"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_APP_SANDBOX: NO
         # Beet Code must launch developer tools and operate on explicitly

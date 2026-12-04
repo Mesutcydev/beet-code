@@ -15,6 +15,9 @@ final class RemoteH264Decoder: @unchecked Sendable {
     private var lastParameterSets: Data?
     private var outputHandler: PixelHandler?
     private var eventHandler: EventHandler?
+    private var keyframeRequestHandler: (@Sendable () -> Void)?
+    private var lastKeyframeRequestAt: TimeInterval = 0
+    private var consecutiveDecodeErrors = 0
     private var requestedKeyframe = false
     private struct PendingFrame {
         let data: Data
@@ -41,6 +44,12 @@ final class RemoteH264Decoder: @unchecked Sendable {
     func setEventHandler(_ handler: @escaping EventHandler) {
         lock.lock()
         eventHandler = handler
+        lock.unlock()
+    }
+
+    func setKeyframeRequestHandler(_ handler: @escaping @Sendable () -> Void) {
+        lock.lock()
+        keyframeRequestHandler = handler
         lock.unlock()
     }
 
@@ -162,34 +171,60 @@ final class RemoteH264Decoder: @unchecked Sendable {
             guard status == noErr, let imageBuffer else {
                 if status != noErr {
                     self.emit("VT decode cb status=\(status)")
-                    self.requestKeyframe("decode status \(status)")
+                    self.handleDecodeFailure(status: status, context: "decode status \(status)")
                 }
                 return
             }
-            let handler: PixelHandler? = {
-                self.lock.lock()
-                defer { self.lock.unlock() }
-                return self.outputHandler
-            }()
+            self.lock.lock()
+            self.consecutiveDecodeErrors = 0
+            let handler = self.outputHandler
+            self.lock.unlock()
             handler?(SendablePixelBuffer(buffer: imageBuffer))
         }
 
         if status != noErr {
             emit("VTDecodeFrame status=\(status)")
-            requestKeyframe("VTDecodeFrame \(status)")
+            handleDecodeFailure(status: status, context: "VTDecodeFrame \(status)")
         }
     }
 
-    private func requestKeyframe(_ reason: String) {
-        let shouldNotify: Bool = {
+    private func handleDecodeFailure(status: OSStatus, context: String) {
+        let shouldRebuild: Bool = {
             lock.lock()
             defer { lock.unlock() }
-            guard !requestedKeyframe else { return false }
+            consecutiveDecodeErrors += 1
+            // Hardware VTDecompressionSession is invalidated across backgrounding
+            // (kVTInvalidSessionErr = -12903) or decoder malfunction (-12911).
+            // Clear session + cached parameter sets so the next IDR rebuilds cleanly.
+            return status == kVTInvalidSessionErr
+                || status == kVTVideoDecoderMalfunctionErr
+                || status == kVTVideoDecoderBadDataErr
+                || consecutiveDecodeErrors >= 3
+        }()
+        if shouldRebuild {
+            tearDownSession()
+            lock.lock()
+            lastParameterSets = nil
+            consecutiveDecodeErrors = 0
+            lock.unlock()
+        }
+        requestKeyframe(context)
+    }
+
+    private func requestKeyframe(_ reason: String) {
+        let now = ProcessInfo.processInfo.systemUptime
+        let (shouldNotify, handler): (Bool, (@Sendable () -> Void)?) = {
+            lock.lock()
+            defer { lock.unlock() }
+            let rateLimited = (now - lastKeyframeRequestAt) < 1.0
+            if requestedKeyframe && rateLimited { return (false, nil) }
             requestedKeyframe = true
-            return true
+            lastKeyframeRequestAt = now
+            return (true, keyframeRequestHandler)
         }()
         guard shouldNotify else { return }
         emit("need keyframe: \(reason)")
+        handler?()
     }
 
     private func emit(_ message: String) {
@@ -339,20 +374,22 @@ final class RemoteH264Decoder: @unchecked Sendable {
 
     /// True if AVCC payload contains an IDR slice (nal_unit_type == 5).
     static func avccContainsIDR(_ data: Data) -> Bool {
-        var offset = 0
-        let bytes = [UInt8](data)
-        while offset + 4 <= bytes.count {
-            let length = Int(bytes[offset]) << 24
-                | Int(bytes[offset + 1]) << 16
-                | Int(bytes[offset + 2]) << 8
-                | Int(bytes[offset + 3])
-            offset += 4
-            guard length > 0, offset + length <= bytes.count else { return false }
-            let nalType = bytes[offset] & 0x1F
-            if nalType == 5 { return true }
-            offset += length
+        data.withUnsafeBytes { rawBuffer -> Bool in
+            let bytes = rawBuffer.bindMemory(to: UInt8.self)
+            var offset = 0
+            while offset + 4 <= bytes.count {
+                let length = Int(bytes[offset]) << 24
+                    | Int(bytes[offset + 1]) << 16
+                    | Int(bytes[offset + 2]) << 8
+                    | Int(bytes[offset + 3])
+                offset += 4
+                guard length > 0, offset + length <= bytes.count else { return false }
+                let nalType = bytes[offset] & 0x1F
+                if nalType == 5 { return true }
+                offset += length
+            }
+            return false
         }
-        return false
     }
 
     static func splitAnnexB(_ data: Data) -> [Data] {

@@ -366,10 +366,12 @@ final class RemoteSessionHost {
         remoteUnlockAttemptLimiter.removeAll()
     }
 
-    func rotatePairingCode() {
+    func rotatePairingCode(resetFailures: Bool = true) {
         pairingCode = Self.makePairingCode()
         pairingExpiresAt = Date().addingTimeInterval(Self.pairingLifetime)
-        pairFailuresByAddress.removeAll()
+        if resetFailures {
+            pairFailuresByAddress.removeAll()
+        }
     }
 
     /// Rotates an expired code even when nobody opens the pairing sheet. This
@@ -707,6 +709,13 @@ final class RemoteSessionHost {
         case ("GET", "/api/control/screen/stream"):
             guard authorized(request) else { return unauthorized() }
             return macControlScreenStream(request)
+        case ("POST", "/api/control/screen/keyframe"):
+            guard authorized(request) else { return unauthorized() }
+            guard macControlAllowedHandler?() ?? false else {
+                return macControlDenied("Mac Control is off on this Mac. Enable it in Remote Sessions.")
+            }
+            RemoteMacScreenCapture.requestKeyframeAll()
+            return .response(json(["accepted": .bool(true)]))
         case ("POST", "/api/control/input"):
             guard authorized(request) else { return unauthorized() }
             return await macControlInput(request)
@@ -846,7 +855,7 @@ final class RemoteSessionHost {
             cancelEventStreams(matching: digest)
             tokens.removeValue(forKey: digest)
             persistPairedClients()
-            return .response(json(["ok": .bool(true), "revoked": .bool(true)]))
+            return .response(json(["accepted": .bool(true), "ok": .bool(true), "revoked": .bool(true)]))
         default:
             guard authorized(request) else { return unauthorized() }
             if request.method == "GET", request.path.hasPrefix("/api/files/") {
@@ -939,6 +948,18 @@ final class RemoteSessionHost {
             // bot's workspace and returns relative paths, so the host layout never crosses
             // the wire and a traversal is refused rather than served.
             case ("POST", "exec"):
+                // A container-backed bot runs inside Apple Container isolation.
+                // A workspace-backed bot executes on the macOS host, so require
+                // explicit Mac Control consent and an unlocked session.
+                let record = try await botComputers.record(id: id)
+                if record?.backend != .appleContainer {
+                    guard macControlAllowedHandler?() ?? false else {
+                        return macControlDenied("Enable Mac Control in Vamp Assistant → Remote Sessions to run commands in host-backed bot workspaces.")
+                    }
+                    guard !ComputerPermission.sessionLocked else {
+                        return .response(json(["error": .string("The Mac is locked. Unlock it before running host commands.")], status: 423))
+                    }
+                }
                 let command = request.bodyJSON?.objectValue?["command"]?.stringValue ?? ""
                 let output = try await botComputers.exec(id: id, command: command)
                 return .response(json(["output": .string(output)]))
@@ -1147,6 +1168,9 @@ final class RemoteSessionHost {
         guard macControlAllowedHandler?() ?? false else {
             return macControlDenied("Mac Control is off on this Mac. Enable it in Remote Sessions.")
         }
+        guard !ComputerPermission.sessionLocked else {
+            return .response(json(["error": .string("The Mac is locked. Unlock it before inspecting applications.")], status: 423))
+        }
         guard ComputerPermission.screenRecordingGranted else {
             return macControlDenied("Screen Recording permission is required to list streamable apps.")
         }
@@ -1157,6 +1181,9 @@ final class RemoteSessionHost {
     private func macControlLaunchApplication(_ request: LocalAPIServer.Request) async -> LocalAPIServer.RouteResult {
         guard macControlAllowedHandler?() ?? false else {
             return macControlDenied("Mac Control is off on this Mac. Enable it in Remote Sessions.")
+        }
+        guard !ComputerPermission.sessionLocked else {
+            return .response(json(["error": .string("The Mac is locked. Unlock it before launching applications.")], status: 423))
         }
         guard ComputerPermission.screenRecordingGranted else {
             return macControlDenied("Screen Recording permission is required to stream an application.")
@@ -1180,6 +1207,9 @@ final class RemoteSessionHost {
     private func macControlResizeApplication(_ request: LocalAPIServer.Request) async -> LocalAPIServer.RouteResult {
         guard macControlAllowedHandler?() ?? false else {
             return macControlDenied("Mac Control is off on this Mac. Enable it in Remote Sessions.")
+        }
+        guard !ComputerPermission.sessionLocked else {
+            return .response(json(["error": .string("The Mac is locked. Unlock it before resizing applications.")], status: 423))
         }
         guard ComputerPermission.screenRecordingGranted else {
             return macControlDenied("Screen Recording permission is required to stream an application.")
@@ -1207,6 +1237,9 @@ final class RemoteSessionHost {
     private func macControlCloseApplication(_ request: LocalAPIServer.Request) async -> LocalAPIServer.RouteResult {
         guard macControlAllowedHandler?() ?? false else {
             return macControlDenied("Mac Control is off on this Mac. Enable it in Remote Sessions.")
+        }
+        guard !ComputerPermission.sessionLocked else {
+            return .response(json(["error": .string("The Mac is locked. Unlock it before closing applications.")], status: 423))
         }
         let bundleIdentifier = request.bodyJSON?.objectValue?["bundleIdentifier"]?.stringValue ?? ""
         guard let normalizedBundleID = RemoteApplicationClosePolicy.normalizedBundleIdentifier(bundleIdentifier),
@@ -1406,7 +1439,17 @@ final class RemoteSessionHost {
         guard macControlAllowedHandler?() ?? false else {
             return macControlDenied("Mac Control is off on this Mac. Enable it in Remote Sessions.")
         }
+        guard !ComputerPermission.sessionLocked else {
+            return .response(json(["error": .string("The Mac is locked. Unlock it to use Remote Terminal.")], status: 423))
+        }
         let lines = AsyncStream<Data>(bufferingPolicy: .bufferingNewest(32)) { continuation in
+            let heartbeat = Task.detached {
+                while !Task.isCancelled {
+                    try? await Task.sleep(for: .seconds(10))
+                    guard !Task.isCancelled else { return }
+                    continuation.yield(Data(": keep-alive\n\n".utf8))
+                }
+            }
             let task = Task.detached {
                 for await chunk in RemoteMacTerminal.outputStream() {
                     try Task.checkCancellation()
@@ -1416,9 +1459,13 @@ final class RemoteSessionHost {
                     ]).encoded()
                     continuation.yield(Data("event: out\ndata: \(snapshot)\n\n".utf8))
                 }
+                heartbeat.cancel()
                 continuation.finish()
             }
-            continuation.onTermination = { _ in task.cancel() }
+            continuation.onTermination = { _ in
+                heartbeat.cancel()
+                task.cancel()
+            }
         }
         var response = LocalAPIServer.Response(status: 200, contentType: "text/event-stream; charset=utf-8")
         response.headers = Self.securityHeaders
@@ -1428,6 +1475,9 @@ final class RemoteSessionHost {
     private func macControlTerminal(_ request: LocalAPIServer.Request) -> LocalAPIServer.RouteResult {
         guard macControlAllowedHandler?() ?? false else {
             return macControlDenied("Mac Control is off on this Mac. Enable it in Remote Sessions.")
+        }
+        guard !ComputerPermission.sessionLocked else {
+            return .response(json(["error": .string("The Mac is locked. Unlock it to use Remote Terminal.")], status: 423))
         }
         let object = request.bodyJSON?.objectValue
         switch object?["action"]?.stringValue {
@@ -1632,7 +1682,7 @@ final class RemoteSessionHost {
         }
 
         if components.count == 3, request.method == "GET" {
-            guard let record = ownedRecord(id) else {
+            guard let record = readableRecord(id) else {
                 return .response(json(["error": .string("Session not found.")], status: 404))
             }
             return .response(json(sessionSnapshot(record).detail))
@@ -1654,7 +1704,7 @@ final class RemoteSessionHost {
             SessionStore.shared.delete(record)
             sessionSnapshotCache.removeValue(forKey: record.id)
             NotificationCenter.default.post(name: .remoteSessionsChanged, object: record.id)
-            return .response(json(["ok": .bool(true), "deleted": .bool(true)]))
+            return .response(json(["accepted": .bool(true), "ok": .bool(true), "deleted": .bool(true)]))
         }
 
         if components.count == 3, request.method == "PATCH" {
@@ -1681,11 +1731,11 @@ final class RemoteSessionHost {
             NotificationCenter.default.post(
                 name: .sessionTitleChanged, object: record.id, userInfo: ["title": title])
             NotificationCenter.default.post(name: .remoteSessionsChanged, object: record.id)
-            return .response(json(["ok": .bool(true), "title": .string(title)]))
+            return .response(json(["accepted": .bool(true), "ok": .bool(true), "title": .string(title)]))
         }
 
         if components.count == 4, components[3] == "events", request.method == "GET" {
-            guard ownedRecord(id) != nil else {
+            guard readableRecord(id) != nil else {
                 return .response(json(["error": .string("Session not found.")], status: 404))
             }
             guard let digest = tokenDigest(from: request) else { return unauthorized() }
@@ -2258,10 +2308,17 @@ final class RemoteSessionHost {
         }).count
     }
 
-    private func ownedRecord(_ id: UUID) -> SessionRecord? {
+    /// Readable sessions include imported read-only archives (Claude/Codex/Cursor)
+    /// so tapping them on iOS shows their transcript instead of 404ing.
+    private func readableRecord(_ id: UUID) -> SessionRecord? {
         guard let record = SessionStore.shared.load(id: id),
-              record.source == .app,
               SessionStore.shared.validateWorkspaceBinding(record) else { return nil }
+        return record
+    }
+
+    private func ownedRecord(_ id: UUID) -> SessionRecord? {
+        guard let record = readableRecord(id),
+              record.source == .app else { return nil }
         return record
     }
 
@@ -2391,6 +2448,19 @@ final class RemoteSessionHost {
     ]
 
     private func allowedOrigin(_ request: LocalAPIServer.Request) -> Bool {
+        let trustedHosts = Set([networkHost?.lowercased(), "127.0.0.1", "localhost", "::1"].compactMap { $0 })
+        // Validate Host header even when Origin is absent (DNS-rebinding defense).
+        if let hostHeader = request.headers["host"], !hostHeader.isEmpty {
+            guard !hostHeader.contains(where: { $0 == "\r" || $0 == "\n" }),
+                  let hostComponents = URLComponents(string: "http://\(hostHeader)"),
+                  let requestHost = hostComponents.host?.lowercased() else {
+                return false
+            }
+            let hostAllowed = trustedHosts.contains(requestHost)
+                || RemoteNetworkEndpointDiscovery.isTailscale(requestHost)
+                || (allowLANPeers && RemoteNetworkEndpointDiscovery.isPrivateIPv4(requestHost))
+            guard hostAllowed else { return false }
+        }
         guard let rawOrigin = request.headers["origin"], !rawOrigin.isEmpty else { return true }
         guard rawOrigin != "null",
               !rawOrigin.contains(where: { $0 == "\r" || $0 == "\n" }),
@@ -2416,7 +2486,6 @@ final class RemoteSessionHost {
         // page could make both Host and Origin attacker-controlled. Accept
         // the advertised numeric endpoint, plus explicit loopback access for
         // local debugging, and reject every other browser origin.
-        let trustedHosts = Set([networkHost?.lowercased(), "127.0.0.1", "localhost"].compactMap { $0 })
         if trustedHosts.contains(originHost) { return true }
         return allowLANPeers && RemoteNetworkEndpointDiscovery.isPrivateIPv4(originHost)
     }
@@ -2488,8 +2557,10 @@ final class RemoteSessionHost {
         var window = pairFailuresByAddress[address] ?? PairFailureWindow(count: 0, firstAt: now)
         window.count += 1
         pairFailuresByAddress[address] = window
-        if window.count >= Self.maxPairFailuresPerWindow {
-            rotatePairingCode()
+        // Preserve per-IP failure windows across automatic rotation so an
+        // attacker cannot bypass the 60s lockout by triggering 8 failures.
+        if window.count == Self.maxPairFailuresPerWindow {
+            rotatePairingCode(resetFailures: false)
         }
     }
 
@@ -2577,11 +2648,8 @@ final class RemoteSessionHost {
     }
 
     private static func makePairingCode() -> String {
-        var value: UInt32 = 0
-        let status = withUnsafeMutableBytes(of: &value) { buffer in
-            SecRandomCopyBytes(kSecRandomDefault, buffer.count, buffer.baseAddress!)
-        }
-        let number = status == errSecSuccess ? Int(value % 1_000_000) : Int.random(in: 0...999_999)
+        // Rejection-sampled CSPRNG (unbiased across 000000...999999).
+        let number = Int(arc4random_uniform(1_000_000))
         return String(format: "%06d", number)
     }
 

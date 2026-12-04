@@ -22,9 +22,11 @@ final class RemoteDraftStore {
     private let disk: RemoteDraftDisk?
     private var pendingSave: Task<Void, Never>?
     private var revision: UInt64 = 0
+    private var hasLoadFailure = false
+    private var isDirty = false
     private(set) var errorMessage: String?
 
-    init(directory: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+    init(directory: URL? = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
         .appendingPathComponent("VampDrafts", isDirectory: true)) {
         disk = directory.map(RemoteDraftDisk.init(directory:))
         guard let directory else { return }
@@ -35,6 +37,7 @@ final class RemoteDraftStore {
             guard size <= 64 * 1024 * 1024 else { throw CocoaError(.fileReadTooLarge) }
             entries = try JSONDecoder().decode([String: Entry].self, from: Data(contentsOf: file))
         } catch {
+            hasLoadFailure = true
             errorMessage = "Saved drafts could not be restored. Existing drafts on disk have not been removed."
         }
     }
@@ -46,6 +49,8 @@ final class RemoteDraftStore {
             let images = entries[key]?.images
             if newValue.isEmpty && (images ?? []).isEmpty { entries.removeValue(forKey: key) }
             else { entries[key] = Entry(text: newValue, images: images, updatedAt: Date()) }
+            hasLoadFailure = false
+            isDirty = true
             revision &+= 1
             pendingSave?.cancel()
             pendingSave = Task { [weak self] in
@@ -65,6 +70,8 @@ final class RemoteDraftStore {
         let text = entries[key]?.text ?? ""
         if text.isEmpty && images.isEmpty { entries.removeValue(forKey: key) }
         else { entries[key] = Entry(text: text, images: images.isEmpty ? nil : images, updatedAt: Date()) }
+        hasLoadFailure = false
+        isDirty = true
         revision &+= 1
         pendingSave?.cancel()
         pendingSave = Task { [weak self] in
@@ -76,24 +83,41 @@ final class RemoteDraftStore {
     func flush() async {
         pendingSave?.cancel()
         pendingSave = nil
+        // Never overwrite an unrecovered drafts.json file on backgrounding, and
+        // skip unnecessary disk writes when nothing changed.
+        guard isDirty, !hasLoadFailure else { return }
         await persist()
     }
 
     func remove(computerID: UUID) {
         entries = entries.filter { !$0.key.hasPrefix(computerID.uuidString + "/") }
+        hasLoadFailure = false
+        isDirty = true
+        revision &+= 1
+        pendingSave?.cancel()
+        pendingSave = Task { [weak self] in await self?.persist() }
+    }
+
+    func remove(computerID: UUID, sessionID: UUID) {
+        let key = Self.key(computerID, sessionID)
+        guard entries.removeValue(forKey: key) != nil else { return }
+        isDirty = true
         revision &+= 1
         pendingSave?.cancel()
         pendingSave = Task { [weak self] in await self?.persist() }
     }
 
     private func persist() async {
-        guard let disk else { return }
+        guard let disk, !hasLoadFailure else { return }
         let savedRevision = revision
         do {
             let data = try JSONEncoder().encode(entries)
             guard data.count <= 64 * 1024 * 1024 else { throw CocoaError(.fileWriteOutOfSpace) }
             try await disk.save(data)
-            if savedRevision == revision { errorMessage = nil }
+            if savedRevision == revision {
+                isDirty = false
+                errorMessage = nil
+            }
         } catch {
             if savedRevision == revision {
                 errorMessage = "Your draft is still here, but could not be saved on this device. Keep the app open and try again."

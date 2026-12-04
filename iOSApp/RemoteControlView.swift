@@ -585,14 +585,18 @@ struct RemoteControlView: View {
         .environment(\.remoteAppearance, .dark)
         .ignoresSafeArea()
         .statusBarHidden(hideChrome)
-        .animation(reduceMotion ? nil : .easeInOut(duration: 0.2), value: showKeyboard)
+        .animation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0), value: showKeyboard)
         .sheet(isPresented: $showShare) {
             ActivityShareSheet(items: shareItems)
         }
         .sheet(isPresented: $showTerminal) {
             RemoteTerminalView(store: store)
         }
-        .task {
+        .onAppear {
+            inputSender.reset()
+        }
+        .task(id: streamTaskID) {
+            guard scenePhase == .active else { return }
             configureDecoder()
             await run()
         }
@@ -600,34 +604,40 @@ struct RemoteControlView: View {
             decoder.reset()
             videoBinder.reset()
             streamState.reset()
-            streamRestart.bump()
         }
         .onChange(of: selectedDisplayID) { _, _ in
             decoder.reset()
             videoBinder.reset()
             streamState.reset()
-            streamRestart.bump()
         }
         .onChange(of: selectedWindowID) { _, _ in
             decoder.reset()
             videoBinder.reset()
             streamState.reset()
             resetZoom()
-            streamRestart.bump()
         }
         .onChange(of: inputSender.lastError) { _, message in
             if let message, !message.isEmpty { errorText = message }
         }
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active, !audioPlayer.isMuted {
-                startAudio()
+            if phase == .active {
+                inputSender.reset()
+                if !audioPlayer.isMuted { startAudio() }
             } else {
                 stopAudio()
+                decoder.reset()
+                videoBinder.reset()
+                streamState.reset()
+                if dragLocked {
+                    inputSender.stop(flushing: .up(button: "left"))
+                    dragLocked = false
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.keyboardWillChangeFrameNotification)) { note in
             guard let end = note.userInfo?[UIResponder.keyboardFrameEndUserInfoKey] as? CGRect else { return }
-            keyboardPad = max(0, UIScreen.main.bounds.height - end.origin.y)
+            let windowHeight = Self.activeWindowHeight(fallback: end.maxY)
+            keyboardPad = max(0, windowHeight - end.origin.y)
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.keyboardWillHideNotification)) { _ in
             keyboardPad = 0
@@ -640,6 +650,20 @@ struct RemoteControlView: View {
             inputSender.stop(flushing: dragLocked ? .up(button: "left") : nil)
             dragLocked = false
         }
+    }
+
+    private var streamTaskID: String {
+        "\(scenePhase == .active)-\(String(describing: sourceMode))-\(selectedDisplayID ?? 0)-\(selectedWindowID ?? 0)-\(streamResolution.rawValue)-\(streamRestart.generation)"
+    }
+
+    private static func activeWindowHeight(fallback: CGFloat) -> CGFloat {
+        for scene in UIApplication.shared.connectedScenes {
+            if let windowScene = scene as? UIWindowScene,
+               windowScene.activationState == .foregroundActive {
+                return windowScene.coordinateSpace.bounds.height
+            }
+        }
+        return fallback
     }
 
     @ViewBuilder
@@ -663,8 +687,6 @@ struct RemoteControlView: View {
                 .scaleEffect(zoom, anchor: .center)
                 .offset(offset)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .animation(reduceMotion ? nil : .interactiveSpring(response: 0.15, dampingFraction: 0.9), value: zoom)
-                .animation(reduceMotion ? nil : .interactiveSpring(response: 0.15, dampingFraction: 0.9), value: offset)
                 // Placing the local cursor publishes state, so it belongs in a lifecycle hook
                 // rather than the builder: a publish during a view update re-runs the body and
                 // wedges the app in an update loop.
@@ -1108,6 +1130,7 @@ struct RemoteControlView: View {
     private func configureDecoder() {
         let binder = videoBinder
         let diag = diagnostics
+        let remoteStore = store
         decoder.setOutputHandler { pixelBuffer in
             Task { @MainActor in
                 binder.enqueue(pixelBuffer)
@@ -1121,6 +1144,11 @@ struct RemoteControlView: View {
                 } else {
                     diag.breadcrumb(message)
                 }
+            }
+        }
+        decoder.setKeyframeRequestHandler {
+            Task { @MainActor in
+                await remoteStore.requestControlKeyframe()
             }
         }
     }

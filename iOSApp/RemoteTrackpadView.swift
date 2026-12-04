@@ -321,11 +321,21 @@ struct RemoteScreenGestureSurface: UIViewRepresentable {
             }
         }
 
+        @MainActor
+        private final class WeakDisplayLinkTarget: NSObject {
+            weak var owner: Coordinator?
+            init(_ owner: Coordinator) { self.owner = owner }
+            @objc func tick(_ link: CADisplayLink) {
+                owner?.momentumTick(link)
+            }
+        }
+
         private func startMomentum() {
             let speed = hypot(scrollVelocity.width, scrollVelocity.height)
             guard speed > 1.5 else { return }
             momentumLink?.invalidate()
-            let link = CADisplayLink(target: self, selector: #selector(momentumTick))
+            let proxy = WeakDisplayLinkTarget(self)
+            let link = CADisplayLink(target: proxy, selector: #selector(WeakDisplayLinkTarget.tick(_:)))
             link.add(to: .main, forMode: .common)
             momentumLink = link
         }
@@ -336,9 +346,14 @@ struct RemoteScreenGestureSurface: UIViewRepresentable {
             scrollVelocity = .zero
         }
 
-        @objc private func momentumTick() {
-            callbacks.onScroll(Double(scrollVelocity.width), Double(scrollVelocity.height))
-            scrollVelocity = CGSize(width: scrollVelocity.width * 0.92, height: scrollVelocity.height * 0.92)
+        private func momentumTick(_ link: CADisplayLink) {
+            // Normalize decay to a 60Hz baseline so 120Hz ProMotion displays
+            // don't decay scroll inertia twice as fast.
+            let dt = max(1.0 / 240.0, min(link.targetTimestamp - link.timestamp, 0.05))
+            let scale = dt * 60.0
+            callbacks.onScroll(Double(scrollVelocity.width) * scale, Double(scrollVelocity.height) * scale)
+            let damping = CGFloat(pow(0.92, scale))
+            scrollVelocity = CGSize(width: scrollVelocity.width * damping, height: scrollVelocity.height * damping)
             if hypot(scrollVelocity.width, scrollVelocity.height) < 0.4 {
                 cancelMomentum()
             }

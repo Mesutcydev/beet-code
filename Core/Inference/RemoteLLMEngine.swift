@@ -192,7 +192,12 @@ final class RemoteLLMEngine: LLMEngine, NativeToolConfigurable, @unchecked Senda
 
     /// Per-run usage state shared between the stream closure and callbacks.
     private final class UsageBox: @unchecked Sendable {
-        var last: RemoteLLMClient.UsageInfo?
+        private let lock = NSLock()
+        private var _last: RemoteLLMClient.UsageInfo?
+        var last: RemoteLLMClient.UsageInfo? {
+            get { lock.withLock { _last } }
+            set { lock.withLock { _last = newValue } }
+        }
         let started = Date()
     }
 
@@ -242,7 +247,8 @@ final class EngineRouter: LLMEngine, NativeToolConfigurable, @unchecked Sendable
     private let pool: EnginePool?
     private let local: any LLMEngine
     private var currentRemote: RemoteLLMEngine?
-    private(set) var source: Source = .localMLX
+    private var _source: Source = .localMLX
+    var source: Source { withLock { _source } }
     private var activeLocalID: String?
     private var nativeTools: [NativeToolSpec] = []
 
@@ -264,7 +270,7 @@ final class EngineRouter: LLMEngine, NativeToolConfigurable, @unchecked Sendable
         guard let remote = RemoteLLMEngine(endpoint: endpoint) else { return false }
         withLock {
             currentRemote = remote
-            source = .remote(endpoint)
+            _source = .remote(endpoint)
             remote.configureNativeTools(nativeTools)
         }
         return true
@@ -289,7 +295,7 @@ final class EngineRouter: LLMEngine, NativeToolConfigurable, @unchecked Sendable
     func useLocal() {
         withLock {
             currentRemote = nil
-            source = .localMLX
+            _source = .localMLX
         }
     }
 

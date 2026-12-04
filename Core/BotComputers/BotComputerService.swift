@@ -314,6 +314,11 @@ actor BotComputerService {
 
     // MARK: - Console
 
+    /// Look up one persisted bot computer record without mutating runtime state.
+    func record(id: UUID) throws -> BotComputerRecord? {
+        try load().first(where: { $0.id == id })
+    }
+
     /// Run one command inside a bot's computer and return its combined output.
     ///
     /// This grants no capability the bot does not already have — `BotRunTools` executes in the

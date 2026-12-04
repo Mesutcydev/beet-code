@@ -42,10 +42,14 @@ struct ToolExecutor {
 
     init(tools: [any AgentTool], context: ToolContext, cache: ToolResultCache = .shared) {
         var map: [String: any AgentTool] = [:]
-        // Duplicate registrations are a programming error: the last one
-        // silently wins today, which hides tool-name collisions. Reject them.
+        // Keep the first registration (built-ins come before dynamic MCP tools)
+        // so an external MCP server with a colliding tool name can never shadow
+        // a built-in tool or crash the app at runtime.
         for tool in tools {
-            precondition(map[tool.name] == nil, "duplicate tool registration: \(tool.name)")
+            if map[tool.name] != nil {
+                Log.agent.warning("[tools] Ignoring duplicate tool registration: \(tool.name, privacy: .public)")
+                continue
+            }
             map[tool.name] = tool
         }
         self.tools = map

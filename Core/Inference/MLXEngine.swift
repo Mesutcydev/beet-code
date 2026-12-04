@@ -82,17 +82,18 @@ public final class MLXEngine: LLMEngine, @unchecked Sendable {
     private nonisolated(unsafe) var generationTask: Task<Void, Never>?
     private nonisolated(unsafe) var generationID: UUID?
     private let generationLock = NSLock()
+    private let stateLock = NSLock()
     /// Canonical conversation. It remains the source of truth even when the
     /// optional prompt cache is active, so every mismatch can clear MLX state
     /// and replay a correct transcript immediately.
     private nonisolated(unsafe) var history: [ChatTurn] = []
 
     public var loadedModelID: String? {
-        get async { try? await gate.run { self.loadedID } }
+        get async { stateLock.withLock { self.loadedID } }
     }
 
     public var stats: EngineStats {
-        get async { (try? await gate.run { self.statsState }) ?? EngineStats() }
+        get async { stateLock.withLock { self.statsState } }
     }
 
     public func load(directory: URL, modelID: String, diskBytes: Int64) async throws {
@@ -162,10 +163,12 @@ public final class MLXEngine: LLMEngine, @unchecked Sendable {
                     // answer mode; otherwise a short task can consume the
                     // whole budget before emitting visible text.
                     additionalContext: ["enable_thinking": false])
-                self.loadedID = modelID
-                self.statsState = EngineStats(
-                    mlxPromptCacheActive: self.runtimePromptCacheEnabled,
-                    mlxQuantizedKVActive: self.runtimeQuantizedKVEnabled)
+                self.stateLock.withLock {
+                    self.loadedID = modelID
+                    self.statsState = EngineStats(
+                        mlxPromptCacheActive: self.runtimePromptCacheEnabled,
+                        mlxQuantizedKVActive: self.runtimeQuantizedKVEnabled)
+                }
                 self.history.removeAll()
 
                 // Do not synchronously page the whole model during activation.
@@ -178,11 +181,13 @@ public final class MLXEngine: LLMEngine, @unchecked Sendable {
                     "Model session ready in \(Date().timeIntervalSince(started), format: .fixed(precision: 1))s — weights page on first generation; footprint \(MemoryAdvisor.processFootprint / 1_000_000) MB")
             } catch {
                 self.session = nil
-                self.loadedID = nil
                 self.runtimePromptCacheEnabled = false
                 self.runtimeQuantizedKVEnabled = false
                 self.expectedAssistantEcho = nil
-                self.statsState = EngineStats()
+                self.stateLock.withLock {
+                    self.loadedID = nil
+                    self.statsState = EngineStats()
+                }
                 self.removeCompatibilityDirectory()
                 throw EngineError.loadFailed(String(describing: error))
             }
@@ -192,8 +197,10 @@ public final class MLXEngine: LLMEngine, @unchecked Sendable {
     public func unload() async {
         _ = try? await gate.run {
             self.session = nil
-            self.loadedID = nil
-            self.statsState = EngineStats()
+            self.stateLock.withLock {
+                self.loadedID = nil
+                self.statsState = EngineStats()
+            }
             self.runtimePromptCacheEnabled = false
             self.runtimeQuantizedKVEnabled = false
             self.expectedAssistantEcho = nil
@@ -316,7 +323,7 @@ public final class MLXEngine: LLMEngine, @unchecked Sendable {
                             // retry once from the canonical transcript. Once
                             // output was emitted, retrying would duplicate it.
                             guard hadExperiment, emitted == 0, !Task.isCancelled else {
-                                self.statsState = EngineStats()
+                                self.stateLock.withLock { self.statsState = EngineStats() }
                                 throw error
                             }
                             Log.engine.error(
@@ -336,15 +343,21 @@ public final class MLXEngine: LLMEngine, @unchecked Sendable {
                         if elapsed > 0.2 {
                             let generatedTokens = result.info?.generationTokenCount
                                 ?? result.tokens
-                            let nextSerial = self.statsState.usageSerial + 1
-                            self.statsState = EngineStats(
-                                tokensPerSecond: result.info?.tokensPerSecond
-                                    ?? Double(result.tokens) / elapsed,
-                                generatedTokens: generatedTokens,
-                                promptTokens: result.info?.promptTokenCount ?? 0,
-                                usageSerial: nextSerial,
-                                mlxPromptCacheActive: self.runtimePromptCacheEnabled,
-                                mlxQuantizedKVActive: self.runtimeQuantizedKVEnabled)
+                            let tps = result.info?.tokensPerSecond
+                                ?? Double(result.tokens) / elapsed
+                            let promptTokens = result.info?.promptTokenCount ?? 0
+                            let cacheActive = self.runtimePromptCacheEnabled
+                            let quantActive = self.runtimeQuantizedKVEnabled
+                            self.stateLock.withLock {
+                                let nextSerial = self.statsState.usageSerial + 1
+                                self.statsState = EngineStats(
+                                    tokensPerSecond: tps,
+                                    generatedTokens: generatedTokens,
+                                    promptTokens: promptTokens,
+                                    usageSerial: nextSerial,
+                                    mlxPromptCacheActive: cacheActive,
+                                    mlxQuantizedKVActive: quantActive)
+                            }
                         }
                     }
                     continuation.finish()
@@ -451,10 +464,13 @@ public final class MLXEngine: LLMEngine, @unchecked Sendable {
     @discardableResult
     public func dumpIfResident() async -> Bool {
         let wasLoaded: String? = (try? await gate.run {
-            let id = self.loadedID
             self.session = nil
-            self.loadedID = nil
-            self.statsState = EngineStats()
+            let id = self.stateLock.withLock { () -> String? in
+                let current = self.loadedID
+                self.loadedID = nil
+                self.statsState = EngineStats()
+                return current
+            }
             self.runtimePromptCacheEnabled = false
             self.runtimeQuantizedKVEnabled = false
             self.expectedAssistantEcho = nil

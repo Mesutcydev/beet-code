@@ -26,6 +26,7 @@ final class RemoteTerminalSession: ObservableObject {
     private var inputTask: Task<Void, Never>?
     private var inputQueue: [Data] = []
     private var resizeTask: Task<Void, Never>?
+    private var lastKnownSize: (cols: Int, rows: Int)?
     private var terminalOpened = false
     private var nextOutputID: UInt64 = 0
 
@@ -75,10 +76,14 @@ final class RemoteTerminalSession: ObservableObject {
             guard let self else { return }
             await Task.yield()
             do {
-                try await store.openTerminal()
+                let initial = lastKnownSize
+                try await store.openTerminal(cols: initial?.cols ?? 80, rows: initial?.rows ?? 24)
                 guard !Task.isCancelled, self.generation == currentGeneration else { return }
                 terminalOpened = true
                 state = .open
+                if let latest = lastKnownSize, latest.cols != (initial?.cols ?? 80) || latest.rows != (initial?.rows ?? 24) {
+                    resize(cols: latest.cols, rows: latest.rows)
+                }
             } catch is CancellationError {
                 return
             } catch {
@@ -121,19 +126,26 @@ final class RemoteTerminalSession: ObservableObject {
         }
     }
 
+    func reconnect() {
+        close()
+        open()
+    }
+
     func resize(cols: Int, rows: Int) {
+        let clampedCols = min(max(cols, 1), 240)
+        let clampedRows = min(max(rows, 1), 120)
+        lastKnownSize = (clampedCols, clampedRows)
         guard state == .open else { return }
         resizeTask?.cancel()
         resizeTask = Task { @MainActor [weak self] in
             do {
                 try await Task.sleep(for: .milliseconds(100))
-                guard let self, !Task.isCancelled else { return }
-                try await store.resizeTerminal(cols: cols, rows: rows)
+                guard let self, !Task.isCancelled, self.state == .open else { return }
+                try await store.resizeTerminal(cols: clampedCols, rows: clampedRows)
             } catch is CancellationError {
                 return
             } catch {
-                guard let self, !Task.isCancelled else { return }
-                self.state = .failed(error.localizedDescription)
+                // A transient resize failure must never brick an otherwise live PTY.
             }
         }
     }

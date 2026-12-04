@@ -97,8 +97,25 @@ final class RemoteMacScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, 
     private let state = OSAllocatedUnfairLock(initialState: State())
     private let encoder = RemoteH264Encoder()
 
+    private final class WeakCapture: @unchecked Sendable {
+        weak var value: RemoteMacScreenCapture?
+        init(_ value: RemoteMacScreenCapture) { self.value = value }
+    }
+    private static let activeCaptures = OSAllocatedUnfairLock<[ObjectIdentifier: WeakCapture]>(initialState: [:])
+
+    static func requestKeyframeAll() {
+        let captures = activeCaptures.withLock { table -> [RemoteMacScreenCapture] in
+            table = table.filter { $0.value.value != nil }
+            return table.values.compactMap(\.value)
+        }
+        for capture in captures {
+            capture.encoder.forceKeyframe()
+        }
+    }
+
     override init() {
         super.init()
+        Self.activeCaptures.withLock { $0[ObjectIdentifier(self)] = WeakCapture(self) }
         NSWorkspace.shared.notificationCenter.addObserver(
             self,
             selector: #selector(sessionDidResignActive),
@@ -112,6 +129,7 @@ final class RemoteMacScreenCapture: NSObject, SCStreamOutput, SCStreamDelegate, 
     }
 
     deinit {
+        Self.activeCaptures.withLock { _ = $0.removeValue(forKey: ObjectIdentifier(self)) }
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         DistributedNotificationCenter.default().removeObserver(self)
     }

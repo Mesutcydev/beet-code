@@ -36,7 +36,11 @@ enum WebFetchPolicy {
     static func isBlockedHost(_ host: String) -> Bool {
         let lower = host.lowercased()
             .trimmingCharacters(in: CharacterSet(charactersIn: "[]"))
-        if lower == "localhost" || lower.hasSuffix(".localhost") || lower == "metadata.google.internal" {
+        if lower == "localhost"
+            || lower.hasSuffix(".localhost")
+            || lower.hasSuffix(".local")
+            || lower.hasSuffix(".internal")
+            || lower == "metadata.google.internal" {
             return true
         }
         // Numeric hosts reach loopback without ever looking like an IP to a
@@ -260,7 +264,10 @@ final class WebFetchRedirectGuard: NSObject, URLSessionTaskDelegate {
         newRequest request: URLRequest,
         completionHandler: @escaping (URLRequest?) -> Void
     ) {
-        guard let url = request.url, let host = url.host,
+        guard let url = request.url,
+              let scheme = url.scheme?.lowercased(),
+              (scheme == "http" || scheme == "https"),
+              let host = url.host,
               !WebFetchPolicy.isBlockedHost(host),
               WebFetchPolicy.blockedResolvedAddress(for: host) == nil
         else {

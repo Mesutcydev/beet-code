@@ -1007,6 +1007,9 @@ final class AgentSessionController: ObservableObject {
 
     private func handleCodex(_ message: CodexServerMessage, runID token: UUID) {
         guard token == runID, isRunning else { return }
+        if let params = message.params?.objectValue, !codexEventBelongsToThisRun(params) {
+            return
+        }
         if message.isServerRequest {
             handleCodexRequest(message)
             return
@@ -1112,6 +1115,24 @@ final class AgentSessionController: ObservableObject {
         default:
             break
         }
+    }
+
+    private func codexEventBelongsToThisRun(_ params: [String: LFJSONValue]) -> Bool {
+        let incomingThread = params["threadId"]?.stringValue
+            ?? params["thread"]?.objectValue?["id"]?.stringValue
+        if let expectedThread = codexThreadID,
+           let incomingThread,
+           incomingThread != expectedThread {
+            return false
+        }
+        let incomingTurn = params["turnId"]?.stringValue
+            ?? params["turn"]?.objectValue?["id"]?.stringValue
+        if let expectedTurn = codexTurnID,
+           let incomingTurn,
+           incomingTurn != expectedTurn {
+            return false
+        }
+        return true
     }
 
     private func handleCodexRequest(_ message: CodexServerMessage) {
@@ -1751,14 +1772,15 @@ final class AgentSessionController: ObservableObject {
             return
         }
         self.loop = nil
-        runID = UUID()
         await loop.cancel()
-        // Bounded wait: the loop yields .finished and closes the stream on
-        // cancellation; if that ever fails, the event task is force-cancelled.
+        // Wait for the cancelled loop's terminal .finished event BEFORE
+        // rotating `runID` — rotating first caused handle(_:runID:) to discard
+        // the cancellation event and stall for the full 5-second deadline.
         let deadline = Date().addingTimeInterval(5)
         while isRunning && Date() < deadline {
             try? await Task.sleep(for: .milliseconds(20))
         }
+        runID = UUID()
         eventTask?.cancel()
         eventTask = nil
         clearPending()
@@ -1909,10 +1931,15 @@ final class AgentSessionController: ObservableObject {
         // Reasoning indicator instead of the model's raw noise.
         let (visible, reasoning) = StreamDisplayFilter.display(raw: rawStreamingText)
         streamingText = visible
-        isReasoningVisible = reasoning
-        liveReasoningText = settings.showReasoning
-            ? StreamDisplayFilter.reasoningText(raw: rawStreamingText)
-            : ""
+        if codexTurnID != nil, !codexReasoningText.isEmpty {
+            isReasoningVisible = true
+            liveReasoningText = settings.showReasoning ? codexReasoningText : ""
+        } else {
+            isReasoningVisible = reasoning
+            liveReasoningText = settings.showReasoning
+                ? StreamDisplayFilter.reasoningText(raw: rawStreamingText)
+                : ""
+        }
     }
 
     /// Drops buffered deltas without publishing (run cleanup paths only).

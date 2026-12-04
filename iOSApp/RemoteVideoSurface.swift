@@ -17,6 +17,8 @@ final class RemoteVideoSurfaceBinder: ObservableObject {
 
     private weak var layer: AVSampleBufferDisplayLayer?
     private var frameCount = 0
+    private var cachedFormat: CMVideoFormatDescription?
+    private var cachedFormatKey: (width: Int, height: Int, pixelFormat: OSType)?
 
     init(fillMode: AVLayerVideoGravity = .resizeAspect) {
         self.fillMode = fillMode
@@ -38,10 +40,10 @@ final class RemoteVideoSurfaceBinder: ObservableObject {
     func enqueue(_ pixelBuffer: CVPixelBuffer) {
         guard let layer else { return }
         let renderer = layer.sampleBufferRenderer
-        if renderer.status == .failed {
+        if renderer.status == .failed || renderer.requiresFlushToResumeDecoding {
             renderer.flush(removingDisplayedImage: false, completionHandler: nil)
         }
-        guard let sample = Self.makeSampleBuffer(from: pixelBuffer) else { return }
+        guard let sample = makeSampleBuffer(from: pixelBuffer) else { return }
         if let attachments = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true) as NSArray?,
            let dict = attachments.firstObject as? NSMutableDictionary {
             dict[kCMSampleAttachmentKey_DisplayImmediately] = kCFBooleanTrue
@@ -60,17 +62,36 @@ final class RemoteVideoSurfaceBinder: ObservableObject {
 
     func reset() {
         layer?.sampleBufferRenderer.flush(removingDisplayedImage: true, completionHandler: nil)
+        cachedFormat = nil
+        cachedFormatKey = nil
         hasFrame = false
         frameCount = 0
     }
 
-    private static func makeSampleBuffer(from pixelBuffer: CVPixelBuffer) -> CMSampleBuffer? {
-        var format: CMVideoFormatDescription?
-        let formatStatus = CMVideoFormatDescriptionCreateForImageBuffer(
-            allocator: kCFAllocatorDefault,
-            imageBuffer: pixelBuffer,
-            formatDescriptionOut: &format)
-        guard formatStatus == noErr, let format else { return nil }
+    private func makeSampleBuffer(from pixelBuffer: CVPixelBuffer) -> CMSampleBuffer? {
+        let key = (
+            width: CVPixelBufferGetWidth(pixelBuffer),
+            height: CVPixelBufferGetHeight(pixelBuffer),
+            pixelFormat: CVPixelBufferGetPixelFormatType(pixelBuffer)
+        )
+        let format: CMVideoFormatDescription
+        if let cached = cachedFormat,
+           let cachedKey = cachedFormatKey,
+           cachedKey.width == key.width,
+           cachedKey.height == key.height,
+           cachedKey.pixelFormat == key.pixelFormat {
+            format = cached
+        } else {
+            var created: CMVideoFormatDescription?
+            let formatStatus = CMVideoFormatDescriptionCreateForImageBuffer(
+                allocator: kCFAllocatorDefault,
+                imageBuffer: pixelBuffer,
+                formatDescriptionOut: &created)
+            guard formatStatus == noErr, let created else { return nil }
+            cachedFormat = created
+            cachedFormatKey = key
+            format = created
+        }
 
         var timing = CMSampleTimingInfo(
             duration: .invalid,

@@ -106,18 +106,18 @@ final class RemoteH264Encoder: @unchecked Sendable {
             }
             guard status == noErr, let sampleBuffer, let handler else { return }
             guard let dataBuffer = CMSampleBufferGetDataBuffer(sampleBuffer) else { return }
-            var length = 0
-            var dataPointer: UnsafeMutablePointer<Int8>?
-            guard CMBlockBufferGetDataPointer(
-                dataBuffer,
-                atOffset: 0,
-                lengthAtOffsetOut: nil,
-                totalLengthOut: &length,
-                dataPointerOut: &dataPointer
-            ) == noErr,
-                  let dataPointer, length > 0 else { return }
-
-            let avcc = Data(bytes: dataPointer, count: length)
+            let totalLength = CMBlockBufferGetDataLength(dataBuffer)
+            guard totalLength > 0 else { return }
+            var avcc = Data(count: totalLength)
+            let copyStatus = avcc.withUnsafeMutableBytes { rawBuffer -> OSStatus in
+                guard let destination = rawBuffer.baseAddress else { return kCMBlockBufferBadPointerParameterErr }
+                return CMBlockBufferCopyDataBytes(
+                    dataBuffer,
+                    atOffset: 0,
+                    dataLength: totalLength,
+                    destination: destination)
+            }
+            guard copyStatus == kCMBlockBufferNoErr else { return }
             // Prefer the force-keyframe request + NAL scan — sample attachments are often missing.
             let keyframe = force || Self.isKeyframe(sampleBuffer) || Self.avccContainsIDR(avcc)
             var parameterSets: Data?

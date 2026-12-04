@@ -115,7 +115,10 @@ actor CodexAppServerClient {
     private var readerTask: Task<Void, Never>?
     private var inputBuffer = Data()
 
-    init(executableURL: URL? = nil, clientVersion: String = "0.9.0") {
+    init(
+        executableURL: URL? = nil,
+        clientVersion: String = Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "0.10.58"
+    ) {
         self.requestedExecutableURL = executableURL
         self.clientVersion = clientVersion
     }

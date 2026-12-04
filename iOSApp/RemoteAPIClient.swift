@@ -125,11 +125,23 @@ struct RemoteAPIClient {
     }
 
     func botComputerFiles(_ id: UUID, path: String) async throws -> RemoteBotFileListing {
-        try await request("api/bot-computers/\(id.uuidString)/files?path=\(Self.escape(path))")
+        try await request(
+            "api/bot-computers/\(id.uuidString)/files",
+            queryItems: [URLQueryItem(name: "path", value: path)])
     }
 
     func botComputerFile(_ id: UUID, path: String) async throws -> RemoteBotFileContents {
-        try await request("api/bot-computers/\(id.uuidString)/file?path=\(Self.escape(path))")
+        try await request(
+            "api/bot-computers/\(id.uuidString)/file",
+            queryItems: [URLQueryItem(name: "path", value: path)])
+    }
+
+    func requestControlKeyframe() async {
+        _ = try? await request(
+            "api/control/screen/keyframe",
+            method: "POST",
+            body: [:],
+            timeout: 4) as RemoteAcceptedResponse
     }
 
     /// Percent-encode a query *value*. `.urlQueryAllowed` passes `&`, `=`, `+` and `?` through,
@@ -274,7 +286,7 @@ struct RemoteAPIClient {
             method: "POST",
             body: ["password": password],
             timeout: 30)
-        guard response.accepted else {
+        guard response.isAccepted else {
             throw RemoteClientError.server("The Mac did not accept the unlock request. Try again.")
         }
 
@@ -970,13 +982,20 @@ struct RemoteAPIClient {
     private func request<Response: Decodable>(
         _ path: String,
         method: String = "GET",
+        queryItems: [URLQueryItem] = [],
         body: [String: Any]? = nil,
         authorized: Bool = true,
         timeout: TimeInterval = 15
     ) async throws -> Response {
+        var url = baseURL.appending(path: path)
+        if !queryItems.isEmpty {
+            var components = URLComponents(url: url, resolvingAgainstBaseURL: false)
+            components?.queryItems = queryItems
+            url = components?.url ?? url
+        }
         var request = try authorized
-            ? authorizedRequest(url: baseURL.appending(path: path), method: method)
-            : URLRequest(url: baseURL.appending(path: path))
+            ? authorizedRequest(url: url, method: method)
+            : URLRequest(url: url)
         request.httpMethod = method
         request.timeoutInterval = timeout
         request.cachePolicy = .reloadIgnoringLocalCacheData
@@ -1110,11 +1129,15 @@ enum RemoteTokenStore {
         lookup[kSecMatchLimit as String] = kSecMatchLimitOne
         lookup[kSecUseAuthenticationUI as String] = kSecUseAuthenticationUISkip
         var result: CFTypeRef?
-        guard SecItemCopyMatching(lookup as CFDictionary, &result) == errSecSuccess,
-              let data = result as? Data else {
-            cacheLock.lock()
-            loadedAccounts.insert(account)
-            cacheLock.unlock()
+        let status = SecItemCopyMatching(lookup as CFDictionary, &result)
+        guard status == errSecSuccess, let data = result as? Data else {
+            // Only negatively cache definitive item-not-found; transient errors
+            // like errSecInteractionNotAllowed must be retried on next access.
+            if status == errSecItemNotFound {
+                cacheLock.lock()
+                loadedAccounts.insert(account)
+                cacheLock.unlock()
+            }
             return nil
         }
         let value = String(data: data, encoding: .utf8)

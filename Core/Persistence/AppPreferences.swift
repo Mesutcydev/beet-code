@@ -139,10 +139,12 @@ final class AppPreferencesStore: @unchecked Sendable {
 
     func save(_ preferences: AppPreferences) {
         let url = fileURL
-        guard Self.write(preferences, to: url) else { return }
-        lock.lock()
-        cached = preferences
-        lock.unlock()
+        let wrote: Bool = lock.withLock {
+            guard Self.write(preferences, to: url) else { return false }
+            cached = preferences
+            return true
+        }
+        guard wrote else { return }
         DispatchQueue.main.async {
             NotificationCenter.default.post(name: Notification.Name("VampModelPreferencesChanged"), object: nil)
         }

@@ -25,7 +25,29 @@ struct CommandPolicy: Sendable {
 
     /// find predicates that write or execute.
     private static let mutatingFind: Set<String> = [
-        "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fls",
+        "-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls",
+    ]
+
+    /// git branch flags that mutate or rename refs rather than list them.
+    private static let mutatingGitBranchFlags: Set<String> = [
+        "-d", "-D", "-m", "-M", "-c", "-C", "-f", "--force",
+        "--delete", "--move", "--copy", "--edit-description",
+        "--set-upstream-to", "--unset-upstream",
+    ]
+
+    /// git flags that override repository configuration or execute external helpers.
+    private static let dangerousGitFlags: Set<String> = [
+        "-c", "--config-env", "--exec-path", "--git-dir", "--work-tree", "--ext-diff",
+    ]
+
+    /// rg flags that execute arbitrary external binaries.
+    private static let dangerousRipgrepFlags: Set<String> = [
+        "--pre", "--pre-glob", "--hostname-bin",
+    ]
+
+    /// swift subcommands/flags that execute arbitrary user code directly.
+    private static let dangerousSwiftTokens: Set<String> = [
+        "-e", "--eval", "run", "repl",
     ]
 
     /// Shell syntax that is never auto-approved: separators, substitution,
@@ -33,6 +55,7 @@ struct CommandPolicy: Sendable {
     private static let forbiddenTokens: [(String, String)] = [
         (";", "semicolons"), ("&&", "&&"), ("||", "||"), ("|", "pipes"),
         (">", "redirection"), ("<", "redirection"), ("$(", "command substitution"),
+        ("=(", "process substitution"), ("(", "subshell"), (")", "subshell"),
         ("`", "backticks"), (String("\n"), "newlines"), (String("\r"), "carriage returns"),
         ("&", "backgrounding"), ("$", "expansion"), ("{", "brace expansion"),
         ("}", "brace expansion"), ("#", "comments"), ("~", "home paths"),
@@ -61,13 +84,40 @@ struct CommandPolicy: Sendable {
             return Decision(safeForAutoApproval: false, reason: "executable '\(executableName)' requires approval")
         }
 
+        let arguments = Array(parts.dropFirst())
         if executableName == "git" {
-            guard let subcommand = parts.dropFirst().first, Self.readOnlyGit.contains(subcommand) else {
+            guard let subcommand = arguments.first, Self.readOnlyGit.contains(subcommand) else {
                 return Decision(safeForAutoApproval: false, reason: "git subcommand requires approval")
             }
+            if arguments.contains(where: { arg in
+                Self.dangerousGitFlags.contains(arg)
+                    || Self.dangerousGitFlags.contains(where: { arg.hasPrefix("\($0)=") })
+            }) {
+                return Decision(safeForAutoApproval: false, reason: "git configuration or helper flag requires approval")
+            }
+            if subcommand == "branch" {
+                let branchArgs = Array(arguments.dropFirst())
+                let hasMutatingFlag = branchArgs.contains(where: { arg in
+                    Self.mutatingGitBranchFlags.contains(arg)
+                        || arg.hasPrefix("--set-upstream-to=")
+                })
+                let hasPositionalRef = branchArgs.contains(where: { !$0.hasPrefix("-") })
+                if hasMutatingFlag || hasPositionalRef {
+                    return Decision(safeForAutoApproval: false, reason: "mutating git branch invocation requires approval")
+                }
+            }
         }
-        if executableName == "find", parts.contains(where: { Self.mutatingFind.contains($0) }) {
+        if executableName == "find", arguments.contains(where: { Self.mutatingFind.contains($0) }) {
             return Decision(safeForAutoApproval: false, reason: "find mutation flag requires approval")
+        }
+        if executableName == "rg", arguments.contains(where: { arg in
+            Self.dangerousRipgrepFlags.contains(arg)
+                || Self.dangerousRipgrepFlags.contains(where: { arg.hasPrefix("\($0)=") })
+        }) {
+            return Decision(safeForAutoApproval: false, reason: "ripgrep preprocessor flag requires approval")
+        }
+        if executableName == "swift", arguments.contains(where: { Self.dangerousSwiftTokens.contains($0) }) {
+            return Decision(safeForAutoApproval: false, reason: "direct swift execution requires approval")
         }
 
         // Path arguments must resolve inside the workspace — absolute paths,
@@ -77,7 +127,7 @@ struct CommandPolicy: Sendable {
         // `cat "/etc/passwd"` looks like a relative in-workspace path while
         // reading an absolute one. Escapes are refused outright — decoding
         // them by hand is how validation drifts from the shell.
-        for argument in parts.dropFirst() {
+        for argument in arguments {
             if argument.contains("\\") {
                 return Decision(safeForAutoApproval: false, reason: "escaped characters are not auto-approved")
             }
@@ -101,17 +151,36 @@ struct CommandPolicy: Sendable {
     /// anything unknown or ambiguous is treated as potentially mutating.
     func isPotentiallyMutating(_ command: String) -> Bool {
         let trimmed = command.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else { return false }
+        // Any shell chaining, redirection, or substitution can run arbitrary
+        // mutations after a benign prefix like `ls; rm -rf .`.
+        for (token, _) in Self.forbiddenTokens where trimmed.contains(token) {
+            return true
+        }
         let parts = trimmed.split(whereSeparator: { $0 == " " || $0 == "\t" }).map(String.init)
         guard let executable = parts.first else { return false }
         let name = URL(fileURLWithPath: executable).lastPathComponent
+        let arguments = Array(parts.dropFirst())
         switch name {
-        case "ls", "pwd", "wc", "file", "rg", "grep", "cat", "head", "tail":
+        case "ls", "pwd", "wc", "file", "grep", "cat", "head", "tail":
             return false
+        case "rg":
+            return arguments.contains(where: { arg in
+                Self.dangerousRipgrepFlags.contains(arg)
+                    || Self.dangerousRipgrepFlags.contains(where: { arg.hasPrefix("\($0)=") })
+            })
         case "find":
-            return parts.contains(where: { Self.mutatingFind.contains($0) })
+            return arguments.contains(where: { Self.mutatingFind.contains($0) })
         case "git":
-            guard let subcommand = parts.dropFirst().first else { return true }
-            return !Self.readOnlyGit.contains(subcommand)
+            guard let subcommand = arguments.first else { return true }
+            if !Self.readOnlyGit.contains(subcommand) { return true }
+            if subcommand == "branch" {
+                let branchArgs = Array(arguments.dropFirst())
+                return branchArgs.contains(where: {
+                    Self.mutatingGitBranchFlags.contains($0) || !$0.hasPrefix("-")
+                })
+            }
+            return false
         case "swift", "xcodebuild", "xcodegen":
             // Toolchain commands write build artifacts inside the workspace.
             return true

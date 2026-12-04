@@ -450,13 +450,18 @@ struct RemoteApprovalPreview: Decodable {
 }
 
 struct RemoteAcceptedResponse: Decodable {
-    let accepted: Bool
+    let accepted: Bool?
+    let ok: Bool?
+    let deleted: Bool?
+    let revoked: Bool?
     let queued: Bool?
     let steered: Bool?
     let fallback: Bool?
     let sessionID: UUID?
     let taskID: UUID?
     let runID: UUID?
+
+    var isAccepted: Bool { accepted ?? ok ?? false }
 }
 
 struct RemoteErrorBody: Decodable {

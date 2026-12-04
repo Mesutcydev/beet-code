@@ -119,7 +119,7 @@ enum ContextCompactor {
         let preserved = Set(toolResultIndices.suffix(keepRecent))
         let stubbed = Set(toolResultIndices).subtracting(preserved)
 
-        guard !stubbed.isEmpty else { return messages }
+        guard !stubbed.isEmpty || maxToolResultChars != nil else { return messages }
 
         return messages.enumerated().map { index, message in
             if stubbed.contains(index) {

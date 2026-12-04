@@ -123,16 +123,18 @@ final class ThermalMonitor: ObservableObject {
         // Each CPU contributes 4 ticks: user, system, idle, nice.
         var index = 0
         while index + 3 < ticks.count {
-            let user = UInt64(ticks[index])
-            let system = UInt64(ticks[index + 1])
-            let idle = UInt64(ticks[index + 2])
-            let nice = UInt64(ticks[index + 3])
+            let user = UInt64(UInt32(bitPattern: ticks[index]))
+            let system = UInt64(UInt32(bitPattern: ticks[index + 1]))
+            let idle = UInt64(UInt32(bitPattern: ticks[index + 2]))
+            let nice = UInt64(UInt32(bitPattern: ticks[index + 3]))
             total += user + system + idle + nice
             busy += user + system + nice
             index += 4
         }
 
-        if let previous = lastCPUTicks {
+        if let previous = lastCPUTicks,
+           total >= previous.total,
+           busy >= previous.busy {
             let deltaTotal = total - previous.total
             let deltaBusy = busy - previous.busy
             if deltaTotal > 0 {
@@ -145,6 +147,8 @@ final class ThermalMonitor: ObservableObject {
         }
         lastCPUTicks = (total, busy)
     }
+
+    private var sustainedDirection: Int = 0
 
     /// Escalates the proxy state when CPU busy stays high, cools it after a
     /// calm window. The effective state is the max of kernel and proxy.
@@ -162,22 +166,31 @@ final class ThermalMonitor: ObservableObject {
         let now = Date()
         if target.rawRank > proxyState.rawRank {
             // Heating: require the load to persist.
-            if sustainedHotStart == nil { sustainedHotStart = now }
-            if now.timeIntervalSince(sustainedHotStart!) >= proxyHeatWindow {
+            if sustainedDirection != 1 {
+                sustainedDirection = 1
+                sustainedHotStart = now
+            }
+            if let started = sustainedHotStart, now.timeIntervalSince(started) >= proxyHeatWindow {
                 proxyState = target
                 sustainedHotStart = nil
+                sustainedDirection = 0
                 transition(to: mergedState())
             }
         } else if target.rawRank < proxyState.rawRank {
             // Cooling: require calm to persist.
-            if sustainedHotStart == nil { sustainedHotStart = now }
-            if now.timeIntervalSince(sustainedHotStart!) >= proxyCoolWindow {
+            if sustainedDirection != -1 {
+                sustainedDirection = -1
+                sustainedHotStart = now
+            }
+            if let started = sustainedHotStart, now.timeIntervalSince(started) >= proxyCoolWindow {
                 proxyState = target
                 sustainedHotStart = nil
+                sustainedDirection = 0
                 transition(to: mergedState())
             }
         } else {
             sustainedHotStart = nil
+            sustainedDirection = 0
         }
     }
 

@@ -46,7 +46,10 @@ struct RemoteKeyboardOverlay: View {
         )
         .padding(.horizontal, 8)
         .padding(.bottom, 8)
-        .onDisappear { focused = false }
+        .onDisappear {
+            focused = false
+            dictation.cancel()
+        }
     }
 
     private var header: some View {
@@ -296,6 +299,10 @@ final class RemoteDictation: ObservableObject {
         if isRecording { stop() } else { Task { await start() } }
     }
 
+    func cancel() {
+        finish()
+    }
+
     private func start() async {
         guard !isRecording else { return }
         let speech = await withCheckedContinuation { (cont: CheckedContinuation<Bool, Never>) in
@@ -305,11 +312,11 @@ final class RemoteDictation: ObservableObject {
         guard speech, mic, let recognizer, recognizer.isAvailable else { return }
         do {
             let session = AVAudioSession.sharedInstance()
-            try session.setCategory(.record, mode: .measurement, options: .duckOthers)
+            try session.setCategory(.playAndRecord, mode: .measurement, options: [.duckOthers, .defaultToSpeaker])
             try session.setActive(true, options: .notifyOthersOnDeactivation)
             let request = SFSpeechAudioBufferRecognitionRequest()
             request.shouldReportPartialResults = true
-            request.requiresOnDeviceRecognition = true
+            request.requiresOnDeviceRecognition = recognizer.supportsOnDeviceRecognition
             self.request = request
             let input = audioEngine.inputNode
             input.removeTap(onBus: 0)

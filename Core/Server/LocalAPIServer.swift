@@ -185,6 +185,8 @@ public actor LocalAPIServer {
     /// `shutdown` wakes a connection blocked in `read()` during `stop()`;
     /// `serveConnection` remains responsible for the final `close()`.
     private var connectionFDs: [UUID: Int32] = [:]
+    private var connectionAddresses: [UUID: String] = [:]
+    private static let maxConnectionsPerPeer = 16
     private(set) public var isRunning = false
     /// The real bound port — differs from config.port when it was 0.
     private(set) public var actualPort: Int = 0
@@ -344,6 +346,7 @@ public actor LocalAPIServer {
         for task in connectionTasks.values { task.cancel() }
         connectionTasks.removeAll()
         connectionFDs.removeAll()
+        connectionAddresses.removeAll()
         Log.app.info("[api] Local API server stopped")
     }
 
@@ -364,6 +367,18 @@ public actor LocalAPIServer {
             Log.app.warning("[api] Connection limit reached; rejecting \(remoteAddress, privacy: .public)")
             return
         }
+        let isLoopbackPeer = remoteAddress == "127.0.0.1" || remoteAddress == "::1"
+        if !isLoopbackPeer {
+            let peerCount = connectionAddresses.values.reduce(into: 0) { count, addr in
+                if addr == remoteAddress { count += 1 }
+            }
+            if peerCount >= Self.maxConnectionsPerPeer {
+                _ = shutdown(fd, SHUT_RDWR)
+                close(fd)
+                Log.app.warning("[api] Per-peer connection limit reached; rejecting \(remoteAddress, privacy: .public)")
+                return
+            }
+        }
         Self.applySocketTimeout(fd, seconds: config.socketTimeoutSeconds)
         let connectionID = UUID()
         let task = Task.detached(priority: .utility) { [weak self] in
@@ -381,11 +396,13 @@ public actor LocalAPIServer {
         }
         connectionTasks[connectionID] = task
         connectionFDs[connectionID] = fd
+        connectionAddresses[connectionID] = remoteAddress
     }
 
     private func connectionFinished(_ id: UUID) {
         connectionTasks.removeValue(forKey: id)
         connectionFDs.removeValue(forKey: id)
+        connectionAddresses.removeValue(forKey: id)
     }
 
     private nonisolated static func acceptClient(_ fd: Int32) -> (Int32, String) {
@@ -457,8 +474,14 @@ public actor LocalAPIServer {
         activity: ActivityBox
     ) async {
         defer { close(fd) }
+        var leftover = Data()
         while !Task.isCancelled {
-            guard let request = await readRequest(fd, remoteAddress: remoteAddress, maxBodyBytes: maxBodyBytes) else { return }
+            guard let request = await readRequest(
+                fd,
+                remoteAddress: remoteAddress,
+                maxBodyBytes: maxBodyBytes,
+                leftover: &leftover)
+            else { return }
             activity.lastActivity = Date()
             // CORS: browser-based clients (e.g. lattice-composer) need these
             // on every response, errors included.
@@ -469,7 +492,7 @@ public actor LocalAPIServer {
             if let bearerToken, request.path != "/health" && request.path != "/healthz" {
                 let header = request.headers["authorization"] ?? ""
                 let expected = "Bearer \(bearerToken)"
-                guard header == expected else {
+                guard constantTimeEqual(header, expected) else {
                     let status = header.isEmpty ? 401 : 403
                     await writeResponse(fd, .json(
                         OpenAIRoutes.errorJSON(message: "Invalid or missing bearer token.", type: "authentication_error"),
@@ -511,15 +534,40 @@ public actor LocalAPIServer {
     // MARK: Request parsing
 
     static let maxBodyBytes = 32 * 1024 * 1024  // default 32 MiB request cap
+    private static let maxHeaderBytes = 32 * 1024  // 32 KiB header cap (Slowloris defense)
+    private static let headerDeadlineSeconds: TimeInterval = 5.0
 
-    private static func readRequest(_ fd: Int32, remoteAddress: String, maxBodyBytes: Int) async -> Request? {
-        var buffer = Data()
-        var headerEnd: Int?
+    private static func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        let count = max(a.count, b.count)
+        var diff = UInt8(a.count ^ b.count)
+        for index in 0..<count {
+            diff |= (index < a.count ? a[index] : 0) ^ (index < b.count ? b[index] : 0)
+        }
+        return diff == 0
+    }
+
+    private static func readRequest(
+        _ fd: Int32,
+        remoteAddress: String,
+        maxBodyBytes: Int,
+        leftover: inout Data
+    ) async -> Request? {
+        var buffer = leftover
+        leftover.removeAll(keepingCapacity: true)
+        var headerEnd = indexOfHeaderEnd(buffer)
+        var headerStart: Date? = buffer.isEmpty ? nil : Date()
         while headerEnd == nil {
-            guard let chunk = await readChunk(fd, limit: 65_536) else { return nil }
+            guard let chunk = await readChunk(fd, limit: 16_384) else { return nil }
             if chunk.isEmpty { return nil }  // clean EOF before a complete request
+            let now = Date()
+            if headerStart == nil { headerStart = now }
+            if let started = headerStart, now.timeIntervalSince(started) > headerDeadlineSeconds {
+                return nil
+            }
             buffer.append(chunk)
-            if buffer.count > 1_048_576 { return nil }  // header section cap: 1 MiB
+            if buffer.count > maxHeaderBytes { return nil }
             headerEnd = indexOfHeaderEnd(buffer)
         }
         guard let split = headerEnd else { return nil }
@@ -533,10 +581,15 @@ public actor LocalAPIServer {
         let method = String(parts[0]).uppercased()
         let target = String(parts[1])
         var headers: [String: String] = [:]
+        var seenContentLength = false
         for line in lines.dropFirst() {
             guard let colon = line.firstIndex(of: ":") else { continue }
             let name = String(line[line.startIndex..<colon]).lowercased()
             let value = String(line[line.index(after: colon)...]).trimmingCharacters(in: .whitespaces)
+            if name == "content-length" {
+                if seenContentLength { return nil }  // reject duplicate Content-Length (RFC 9112 §6.3)
+                seenContentLength = true
+            }
             headers[name] = value
         }
 
@@ -560,6 +613,8 @@ public actor LocalAPIServer {
             body.append(chunk)
         }
         if body.count > contentLength {
+            // Preserve pipelined/subsequent request bytes on keep-alive sockets.
+            leftover = Data(body.dropFirst(contentLength))
             body = Data(body.prefix(contentLength))
         }
         let (path, query) = splitTarget(target)

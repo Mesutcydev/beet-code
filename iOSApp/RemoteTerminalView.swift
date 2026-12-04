@@ -296,7 +296,10 @@ struct RemoteTerminalView: View {
                 Button { UIPasteboard.general.string = chat.latestText } label: {
                     Label("Copy transcript", systemImage: "doc.on.doc")
                 }
-                Button { startTerminal() } label: {
+                Button {
+                    chat.reset()
+                    session.reconnect()
+                } label: {
                     Label("Reconnect", systemImage: "arrow.clockwise")
                 }
             } label: {

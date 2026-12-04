@@ -18,8 +18,26 @@ enum MCPOAuthPlanner {
     /// of 32 random bytes.
     static func makeCodeVerifier() -> String {
         var bytes = [UInt8](repeating: 0, count: 32)
-        _ = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        let status = SecRandomCopyBytes(kSecRandomDefault, bytes.count, &bytes)
+        if status != errSecSuccess {
+            var rng = SystemRandomNumberGenerator()
+            for index in bytes.indices { bytes[index] = UInt8.random(in: 0...255, using: &rng) }
+        }
         return base64URLEncode(bytes)
+    }
+
+    /// Ensures an OAuth metadata endpoint uses https:// (or http:// strictly on loopback).
+    static func validatedOAuthURL(_ raw: String) -> URL? {
+        guard let url = URL(string: raw),
+              let scheme = url.scheme?.lowercased(),
+              let host = url.host?.lowercased(), !host.isEmpty else {
+            return nil
+        }
+        if scheme == "https" { return url }
+        if scheme == "http", host == "127.0.0.1" || host == "localhost" || host == "::1" {
+            return url
+        }
+        return nil
     }
 
     /// S256 challenge: base64url(SHA-256(verifier)).
@@ -44,7 +62,8 @@ enum MCPOAuthPlanner {
         codeVerifier: String,
         state: String
     ) -> URL? {
-        guard var components = URLComponents(string: metadata.authorizationEndpoint) else { return nil }
+        guard validatedOAuthURL(metadata.authorizationEndpoint) != nil,
+              var components = URLComponents(string: metadata.authorizationEndpoint) else { return nil }
         components.queryItems = [
             URLQueryItem(name: "response_type", value: "code"),
             URLQueryItem(name: "client_id", value: clientID),
@@ -271,7 +290,10 @@ actor MCPOAuthProvider {
             "response_types": .array([.string("code")]),
             "token_endpoint_auth_method": .string("none"),
         ])
-        var request = URLRequest(url: URL(string: endpoint)!)
+        guard let registrationURL = MCPOAuthPlanner.validatedOAuthURL(endpoint) else {
+            throw OAuthError.registrationFailed("invalid or insecure registration endpoint")
+        }
+        var request = URLRequest(url: registrationURL)
         request.httpMethod = "POST"
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         request.httpBody = Data(body.encoded().utf8)
@@ -297,8 +319,8 @@ actor MCPOAuthProvider {
     }
 
     private func postForm(to endpoint: String, params: [String: String]) async throws -> MCPOAuthTokens {
-        guard let url = URL(string: endpoint) else {
-            throw OAuthError.tokenExchangeFailed("invalid token endpoint")
+        guard let url = MCPOAuthPlanner.validatedOAuthURL(endpoint) else {
+            throw OAuthError.tokenExchangeFailed("invalid or insecure token endpoint")
         }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
@@ -419,9 +441,13 @@ final class LoopbackOAuthListener: @unchecked Sendable {
     }
 
     func start() {
-        guard let port = NWEndpoint.Port(rawValue: 31280),
-              let listener = try? NWListener(using: .tcp, on: port)
-        else {
+        guard let port = NWEndpoint.Port(rawValue: 31280) else {
+            finish(nil)
+            return
+        }
+        let parameters = NWParameters.tcp
+        parameters.requiredLocalEndpoint = .hostPort(host: .ipv4(.loopback), port: port)
+        guard let listener = try? NWListener(using: parameters) else {
             finish(nil)
             return
         }
@@ -448,9 +474,14 @@ final class LoopbackOAuthListener: @unchecked Sendable {
     /// Accumulates the HTTP request by value across receives — no captured
     /// mutable state in the @Sendable completion handler.
     private func receiveMore(on connection: NWConnection, received: Data) {
+        let maxRequestBytes = 16 * 1024
         connection.receive(minimumIncompleteLength: 1, maximumLength: 8192) { data, _, _, error in
             var accumulated = received
             if let data { accumulated.append(data) }
+            if accumulated.count > maxRequestBytes {
+                connection.cancel()
+                return
+            }
             // The request line is enough: GET /callback?code=…&state=… HTTP/1.1
             if let requestText = String(data: accumulated, encoding: .utf8),
                requestText.contains("\r\n") || error != nil {
@@ -465,29 +496,50 @@ final class LoopbackOAuthListener: @unchecked Sendable {
 
     private func respond(to requestText: String, on connection: NWConnection) {
         var code: String?
+        var stateMatched = expectedState.isEmpty
         if let firstLine = requestText.split(separator: "\r\n").first ?? requestText.split(separator: "\n").first,
            let queryStart = firstLine.firstIndex(of: "?") {
             let query = String(firstLine[firstLine.index(after: queryStart)...])
                 .split(separator: " ").first.map(String.init) ?? ""
-            var stateOK = expectedState.isEmpty
             for pair in query.split(separator: "&") {
                 let parts = pair.split(separator: "=", maxSplits: 1).map(String.init)
                 guard parts.count == 2 else { continue }
-                if parts[0] == "code" { code = parts[1] }
-                if parts[0] == "state" { stateOK = parts[1] == expectedState }
+                let value = parts[1].removingPercentEncoding ?? parts[1]
+                if parts[0] == "code" { code = value }
+                if parts[0] == "state" { stateMatched = Self.constantTimeEqual(value, expectedState) }
             }
-            if !stateOK { code = nil }  // CSRF guard: reject mismatched state
+        }
+        // Ignore mismatched-state or stray probe requests (e.g. favicon.ico)
+        // without aborting the live user OAuth session.
+        guard stateMatched, let validCode = code, !validCode.isEmpty else {
+            let body = "<html><body style=\"font-family:-apple-system;padding:40px\"><h2>Invalid authorization callback</h2></body></html>"
+            let response = "HTTP/1.1 400 Bad Request\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
+            connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in
+                connection.cancel()
+            })
+            return
         }
         let body = """
         <html><body style="font-family:-apple-system;padding:40px">
-        <h2>Beet Code</h2><p>Authorization complete — you can close this tab.</p>
+        <h2>Vamp Assistant</h2><p>Authorization complete — you can close this tab.</p>
         </body></html>
         """
         let response = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(body.utf8.count)\r\nConnection: close\r\n\r\n\(body)"
-        connection.send(content: Data(response.utf8), completion: .contentProcessed { [code] _ in
+        connection.send(content: Data(response.utf8), completion: .contentProcessed { _ in
             connection.cancel()
-            self.finish(code)
+            self.finish(validCode)
         })
+    }
+
+    private static func constantTimeEqual(_ lhs: String, _ rhs: String) -> Bool {
+        let a = Array(lhs.utf8)
+        let b = Array(rhs.utf8)
+        let maxCount = max(a.count, b.count)
+        var diff = UInt8(a.count ^ b.count)
+        for index in 0..<maxCount {
+            diff |= (index < a.count ? a[index] : 0) ^ (index < b.count ? b[index] : 0)
+        }
+        return diff == 0
     }
 
     private func finish(_ code: String?) {

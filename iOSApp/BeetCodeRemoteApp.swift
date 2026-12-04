@@ -51,8 +51,10 @@ private struct RemoteRootShell: View {
             }
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active { Task { await store.drafts.flush() } }
+                store.handleScenePhase(phase)
             }
             .task {
+                _ = RemoteNotificationCenter.shared
 #if DEBUG
                 // Native design fixtures never restore a real Mac connection.
                 if ProcessInfo.processInfo.environment["VAMP_REMOTE_TEST_SCREEN"] != nil { return }

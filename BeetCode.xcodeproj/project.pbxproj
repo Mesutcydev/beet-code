@@ -2946,6 +2946,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 138;
 				DEVELOPMENT_TEAM = 438VSM6P5L;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -2955,6 +2956,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				MARKETING_VERSION = 0.10.59;
 				PRODUCT_BUNDLE_IDENTIFIER = com.beetcode.app;
 				PRODUCT_MODULE_NAME = BeetCode;
 				PRODUCT_NAME = "Vamp Assistant";
@@ -3009,6 +3011,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				COMBINE_HIDPI_IMAGES = YES;
+				CURRENT_PROJECT_VERSION = 138;
 				DEVELOPMENT_TEAM = 438VSM6P5L;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -3018,6 +3021,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
+				MARKETING_VERSION = 0.10.59;
 				PRODUCT_BUNDLE_IDENTIFIER = com.beetcode.app;
 				PRODUCT_MODULE_NAME = BeetCode;
 				PRODUCT_NAME = "Vamp Assistant";

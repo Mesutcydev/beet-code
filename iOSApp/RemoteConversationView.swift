@@ -79,6 +79,7 @@ struct ConversationView: View {
                             isResolving: store.isResolvingPending(pending, sessionID: detail.id)) { value in
                                 Task { await store.resolvePending(value) }
                             }
+                            .id(pending.requestID ?? pending.kind)
                             // Approval is a state transition, not a card
                             // insertion animation. Disabling the card while
                             // the POST and SSE acknowledgement settle keeps
@@ -160,6 +161,7 @@ struct ConversationView: View {
                 }
             }
             .task(id: sessionID) {
+                selectedModelID = ""
                 dismissedErrorMessage = nil
                 await store.select(sessionID: sessionID)
                 await store.loadStartModels()
@@ -174,6 +176,9 @@ struct ConversationView: View {
                 if selectedModelID.isEmpty {
                     selectedModelID = store.startModels.matching(sessionModelID: store.selectedSession?.modelID ?? "")?.id ?? ""
                 }
+            }
+            .onDisappear {
+                store.deselectSession(id: sessionID)
             }
             .onChange(of: selectedModelID) { old, new in
                 guard !old.isEmpty, old != new else { return }

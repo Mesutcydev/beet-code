@@ -41,6 +41,7 @@ final class RemoteControlDiagnostics: ObservableObject {
     }
 
     func setPhase(_ value: String) {
+        guard phase != value else { return }
         phase = value
         breadcrumb("phase → \(value)")
     }

@@ -1309,7 +1309,15 @@ final class AppState: ObservableObject {
     // MARK: Model lifecycle (Phase 3.4)
 
     func budget(for model: CatalogModel) -> MemoryAdvisor.Budget {
-        MemoryAdvisor.budget(diskBytes: model.diskBytes, format: model.format)
+        // SSD-backed (PLE) GGUFs admit against their resident projection on a
+        // dedicated budget; sniffing is cached so card UI stays cheap.
+        let ssdBacking: SSDBacking? = model.format == .gguf
+            ? modelStore.installedModel(id: model.id)
+                .map { modelStore.directory(for: $0) }
+                .flatMap { MemoryAdvisor.ssdBacking(forModelAt: $0) }
+            : nil
+        return MemoryAdvisor.budget(
+            diskBytes: model.diskBytes, format: model.format, ssdBacking: ssdBacking)
     }
 
     var activeModel: CatalogModel? {
@@ -1343,6 +1351,14 @@ final class AppState: ObservableObject {
             return
         }
         let format = modelStore.detectedFormat(installed)
+        // Sniff the GGUF header once (32 MB, cached) so both the fresh-load
+        // pre-check and the pool's admission agree on the SSD-backed (PLE)
+        // plan: a paged per-layer-embedding table admits against its RESIDENT
+        // projection, not the whole file.
+        let modelDirectory = modelStore.directory(for: installed)
+        let ssdBacking = format == .gguf
+            ? MemoryAdvisor.ssdBacking(forModelAt: modelDirectory)
+            : nil
         // Reject a model that cannot fit even on a clean machine before
         // stopping the currently working model. This is especially important
         // when a large MLX checkpoint is selected while a GGUF helper is
@@ -1351,7 +1367,8 @@ final class AppState: ObservableObject {
             do {
                 try MemoryAdvisor.admitFreshLoad(
                     diskBytes: installed.sizeBytes,
-                    format: format)
+                    format: format,
+                    ssdBacking: ssdBacking)
             } catch {
                 enginePhase = .failed(error.localizedDescription)
                 return
@@ -1385,7 +1402,7 @@ final class AppState: ObservableObject {
             await engine.unload()
             activeModelID = nil
         }
-        let directory = modelStore.directory(for: installed)
+        let directory = modelDirectory
         enginePhase = .loading(model.displayName)
         do {
             // The format is detected from what's actually on disk (a GGUF

@@ -239,6 +239,15 @@ public protocol LLMEngine: AnyObject, Sendable {
     /// and an extension-only member would be statically bypassed.
     func load(directory: URL, modelID: String, diskBytes: Int64, contextSize: Int?) async throws
 
+    /// SSD-backed load for GGUF checkpoints whose PLE (per-layer embedding)
+    /// table is paged from disk on demand. nil means a normal load; engines
+    /// that cannot page weights ignore the plan and run normally. A protocol
+    /// REQUIREMENT (with the default below) for the same dispatch reason as
+    /// the context-aware load.
+    func load(
+        directory: URL, modelID: String, diskBytes: Int64, contextSize: Int?,
+        ssdBacking: SSDBacking?) async throws
+
     func unload() async
 
     func reset() async
@@ -303,6 +312,16 @@ extension LLMEngine {
     /// witnesses for a public protocol must be.
     public func load(directory: URL, modelID: String, diskBytes: Int64, contextSize: Int?) async throws {
         try await load(directory: directory, modelID: modelID, diskBytes: diskBytes)
+    }
+
+    /// Default SSD-backed load: engines without PLE support run the normal
+    /// context-aware path and ignore the plan (GGUFEngine is the one
+    /// conformer that pages weights). Public — witnesses for a public
+    /// protocol must be.
+    public func load(
+        directory: URL, modelID: String, diskBytes: Int64, contextSize: Int?,
+        ssdBacking: SSDBacking?) async throws {
+        try await load(directory: directory, modelID: modelID, diskBytes: diskBytes, contextSize: contextSize)
     }
 
     /// Default: the engine doesn't size context itself — callers use the

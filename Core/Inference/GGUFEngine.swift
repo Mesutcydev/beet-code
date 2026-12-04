@@ -260,7 +260,8 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
                                     performanceProfile: PerformanceProfile? = nil,
                                     mmprojPath: String? = nil,
                                     loraPath: String? = nil,
-                                    loraScale: Double = 1.0) -> [String] {
+                                    loraScale: Double = 1.0,
+                                    cpuPle: Bool = false) -> [String] {
             var args = [
                 "--model", modelPath,
                 "--host", "127.0.0.1",
@@ -278,7 +279,23 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
                 // The request layer still retries without tools when an older
                 // embedded server rejects them.
                 "--jinja",
-                "--n-gpu-layers", "99",
+            ]
+            if cpuPle {
+                // SSD-backed PLE launch (SSDBacking): CPU-only
+                // decoding with the whole file memory-mapped and the
+                // per-layer-embedding ("Engram") table read from disk row by
+                // row on demand. No warmup — it would page the entire table
+                // in and defeat the whole point.
+                args += [
+                    "--n-gpu-layers", "0",
+                    "--load-mode", "mmap",
+                    "--lazy-mode", "on",
+                    "--no-warmup",
+                ]
+            } else {
+                args += ["--n-gpu-layers", "99"]
+            }
+            args += [
                 "--alias", "beetcode",
                 "--no-webui",
             ]
@@ -372,6 +389,11 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
         /// scales linearly with ctx and MemoryAdvisor admission counts only
         /// the weights, so unknown models stay in proven-safe territory.
         static let fallbackContextSize = 32_768
+        /// SSD-backed (PLE) launches keep a modest KV budget: the resident
+        /// weights already sit near the top of the dedicated budget, and the
+        /// 22 KiB/token hybrid KV is cheap — a hard cap keeps the whole plan
+        /// predictable on a paging-heavy path.
+        static let ssdContextCap = 8_192
 
         static func clampContextSize(_ requested: Int) -> Int {
             min(max(requested, minContextSize), maxContextSize)
@@ -537,15 +559,25 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
     /// `contextSize` comes from the catalog entry; the Planner fits it to the
     /// RAM budget (KV cache) before launch. nil uses the 8 K default.
     func load(directory: URL, modelID: String, diskBytes: Int64, contextSize: Int?) async throws {
+        try await load(
+            directory: directory, modelID: modelID, diskBytes: diskBytes,
+            contextSize: contextSize, ssdBacking: nil)
+    }
+
+    /// SSD-backed (PLE) load: `ssdBacking` comes from the pool's sniff (or is
+    /// re-derived here from the GGUF header) and switches the launch to
+    /// CPU-only mmap with `--lazy-mode on`, admitting against the RESIDENT
+    /// projection instead of the whole file.
+    func load(
+        directory: URL, modelID: String, diskBytes: Int64, contextSize: Int?,
+        ssdBacking: SSDBacking?
+    ) async throws {
         // Defensive: loading while resident must replace the old server, not
         // orphan it (the pool normally prevents this; the unpooled path and
         // tests don't).
         if withLock({ process != nil }) {
             await unload()
         }
-        // Same admission authority as every other engine: the GGUF weights
-        // inflate the child's footprint just like MLX's mmap does.
-        try MemoryAdvisor.admitLoad(diskBytes: diskBytes, format: .gguf)
 
         let fileNames = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
         guard let ggufName = Planner.selectGGUF(named: fileNames) else {
@@ -567,6 +599,14 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
                 .map { directory.appendingPathComponent($0).path }
             : nil
         let sniffed = GGUFMetadata.read(from: URL(fileURLWithPath: modelPath))
+        // Same admission authority as every other engine — resolved AFTER the
+        // header sniff so a PLE-declaring GGUF admits against its resident
+        // projection (file minus the SSD-paged table) rather than the file.
+        let resolvedSSD = ssdBacking ?? Self.ssdBackingFromMetadata(sniffed, diskBytes: diskBytes)
+        try MemoryAdvisor.admitLoad(diskBytes: diskBytes, format: .gguf, ssdBacking: resolvedSSD)
+        if resolvedSSD != nil {
+            Log.engine.info("SSD-backed (PLE) load for \(modelID, privacy: .public): resident \(resolvedSSD!.residentBytes) of \(diskBytes) bytes")
+        }
         // Compatibility rules are independent of opt-in acceleration and
         // apply to imported checkpoints as well as the built-in catalog.
         let updatedRuntime = preferredRuntime
@@ -582,7 +622,15 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
             throw GGUFError.serverBinaryMissing(
                 "llama-server not found. Install a compatible runtime or llama.cpp to run GGUF models.")
         }
-        let candidateDraft = experimentalDFlashEnabled
+        // An SSD-backed launch is pointless (and memory-hazardous) against a
+        // runtime that rejects `--lazy-mode`: fail fast with install guidance
+        // instead of a health-timeout.
+        if resolvedSSD != nil, !(await Self.binarySupportsLazyMode(binary)) {
+            throw GGUFError.serverBinaryMissing(
+                "This SSD-backed (PLE) model needs a llama-server with --lazy-mode support. "
+                    + "Install the PLE-compatible runtime and reload the model.")
+        }
+        let candidateDraft = experimentalDFlashEnabled && resolvedSSD == nil
             ? Planner.dflashDraft(modelID: modelID, metadata: sniffed)
             : nil
         let dflashDraft: Planner.DFlashDraft?
@@ -601,15 +649,30 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
         let reservedDraftBytes = dflashDraft.map {
             MemoryAdvisor.projectedFootprint(diskBytes: $0.diskBytes, format: .gguf)
         } ?? 0
-        let contextBudget = MemoryAdvisor.availableBudget > reservedDraftBytes
-            ? MemoryAdvisor.availableBudget - reservedDraftBytes
-            : 0
-        let chosenContext = Planner.chooseContextSize(
-            requested: contextSize ?? Planner.defaultContextSize,
-            kvBytesPerToken: sniffed.flatMap(Planner.kvBytesPerToken),
-            projectedWeights: MemoryAdvisor.projectedFootprint(
+        // SSD-backed launches plan KV against the dedicated SSD budget and a
+        // hard context cap; the normal path keeps its proven budget math.
+        let contextBudget: UInt64
+        let projectedWeightsForContext: UInt64
+        if let resolvedSSD {
+            contextBudget = max(
+                MemoryAdvisor.usableBudgetSsdBacked() - reservedDraftBytes, 0)
+            projectedWeightsForContext = MemoryAdvisor.projectedFootprint(
+                diskBytes: diskBytes, format: .gguf, ssdBacking: resolvedSSD)
+        } else {
+            contextBudget = MemoryAdvisor.availableBudget > reservedDraftBytes
+                ? MemoryAdvisor.availableBudget - reservedDraftBytes
+                : 0
+            projectedWeightsForContext = MemoryAdvisor.projectedFootprint(
                 diskBytes: diskBytes,
-                format: .gguf),
+                format: .gguf)
+        }
+        let requestedContext = resolvedSSD != nil
+            ? min(contextSize ?? Planner.defaultContextSize, Planner.ssdContextCap)
+            : (contextSize ?? Planner.defaultContextSize)
+        let chosenContext = Planner.chooseContextSize(
+            requested: requestedContext,
+            kvBytesPerToken: sniffed.flatMap(Planner.kvBytesPerToken),
+            projectedWeights: projectedWeightsForContext,
             availableBudget: contextBudget)
 
         // Experimental DFlash gets the first attempt only for the exact
@@ -618,10 +681,14 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
         // longer health timeout. Any failure falls back to existing MTP and
         // finally ordinary decoding, so enabling the experiment cannot make
         // a previously working GGUF model unloadable.
-        let fallbackSpeculation = Planner.fallbackSpeculation(
-            metadata: sniffed,
-            experimentalNGramEnabled: experimentalNGramEnabled,
-            isAppleSilicon: DeviceProfile.current().isAppleSilicon)
+        // SSD-backed launches never speculate: every draft model is extra
+        // resident weight on a path that is already at its budget's edge.
+        let fallbackSpeculation = resolvedSSD != nil
+            ? Planner.Speculation.none
+            : Planner.fallbackSpeculation(
+                metadata: sniffed,
+                experimentalNGramEnabled: experimentalNGramEnabled,
+                isAppleSilicon: DeviceProfile.current().isAppleSilicon)
         var usedSpeculation: Planner.Speculation = .none
         var attempt: (child: Process, watchdog: Process, port: Int)?
         if let dflashDraft {
@@ -635,7 +702,7 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
                     contextSize: chosenContext, speculation: mode,
                     mmprojPath: mmprojPath,
                     loraPath: loraPath,
-                    timeout: 180)
+                    timeout: 180, cpuPle: resolvedSSD != nil)
                 if attempt != nil {
                     usedSpeculation = mode
                 } else {
@@ -653,7 +720,7 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
                 binary: binary, modelPath: modelPath,
                 contextSize: chosenContext, speculation: mode,
                 mmprojPath: mmprojPath,
-                loraPath: loraPath)
+                loraPath: loraPath, cpuPle: resolvedSSD != nil)
             if attempt != nil {
                 usedSpeculation = mode
             } else {
@@ -667,7 +734,7 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
                 binary: binary, modelPath: modelPath,
                 contextSize: chosenContext, speculation: .none,
                 mmprojPath: mmprojPath,
-                loraPath: loraPath)
+                loraPath: loraPath, cpuPle: resolvedSSD != nil)
         }
         var usedUpdatedRuntime = updatedBinary != nil && binary == updatedBinary
         if attempt == nil, !packedPrism, usedUpdatedRuntime, let stableBinary, stableBinary != binary {
@@ -677,7 +744,8 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
             attempt = try await launchServer(
                 binary: stableBinary, modelPath: modelPath,
                 contextSize: chosenContext, speculation: .none,
-                mmprojPath: mmprojPath, loraPath: loraPath)
+                mmprojPath: mmprojPath, loraPath: loraPath,
+                cpuPle: resolvedSSD != nil)
         }
         guard let (child, watchdog, serverPort) = attempt else {
             throw GGUFError.serverFailedToStart(
@@ -691,7 +759,9 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
             self.loadedID = modelID
             self.launchedContextSize = chosenContext
             self.statsState = EngineStats(acceleration: usedSpeculation.acceleration)
-            self.statsState.runtimeName = usedUpdatedRuntime ? "llama.cpp Metal" : nil
+            self.statsState.runtimeName = resolvedSSD != nil
+                ? "llama.cpp CPU·PLE"
+                : (usedUpdatedRuntime ? "llama.cpp Metal" : nil)
             self.hasProjector = mmprojPath != nil
             self.projectorPath = mmprojPath
             self.appliedLoraPath = loraPath
@@ -1027,7 +1097,8 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
         contextSize: Int, speculation: Planner.Speculation,
         mmprojPath: String? = nil,
         loraPath: String? = nil,
-        timeout: TimeInterval = 120
+        timeout: TimeInterval = 120,
+        cpuPle: Bool = false
     ) async throws -> (child: Process, watchdog: Process, port: Int)? {
         let serverPort = Self.freePort()
         let child = Process()
@@ -1039,7 +1110,8 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
                 for: DeviceProfile.current()),
             mmprojPath: mmprojPath,
             loraPath: loraPath,
-            loraScale: loraScale)
+            loraScale: loraScale,
+            cpuPle: cpuPle)
         let metadata = GGUFMetadata.read(from: URL(fileURLWithPath: modelPath))
         if metadata?.architecture == "lfm3", mmprojPath != nil {
             child.arguments? += ["--reasoning", "off"]
@@ -1100,6 +1172,71 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
         }
         session.finishTasksAndInvalidate()
         return false
+    }
+
+    /// SSDBacking derived purely from a sniffed GGUF header (self-detecting
+    /// path for the unpooled engine). nil when the file declares no PLE table
+    /// or its size is unknowable.
+    nonisolated static func ssdBackingFromMetadata(
+        _ metadata: GGUFMetadata?, diskBytes: Int64
+    ) -> SSDBacking? {
+        guard let metadata, metadata.isPleCapable, let pleBytes = metadata.pleTableBytes,
+              diskBytes > pleBytes
+        else { return nil }
+        return SSDBacking(
+            residentBytes: diskBytes - pleBytes,
+            pagedBytes: pleBytes)
+    }
+
+    /// Synchronous probe cache — NSLock is unavailable across `await`, so the
+    /// locking lives inside sync methods the async wrapper touches briefly.
+    private final class LazyModeProbeCache: @unchecked Sendable {
+        private let lock = NSLock()
+        private var values: [String: Bool] = [:]
+        func get(_ key: String) -> Bool? {
+            lock.lock()
+            defer { lock.unlock() }
+            return values[key]
+        }
+        func set(_ key: String, _ value: Bool) {
+            lock.lock()
+            defer { lock.unlock() }
+            values[key] = value
+        }
+    }
+    private nonisolated(unsafe) static let lazyModeProbeCache = LazyModeProbeCache()
+
+    /// True when a llama-server binary understands `--lazy-mode` (PLE paging).
+    /// Probed once per binary by running `--help` — a ~30 ms subprocess that
+    /// prevents launching a 20 GB model against a runtime that would reject
+    /// the flag after health-wait.
+    nonisolated static func binarySupportsLazyMode(_ binary: URL) async -> Bool {
+        let key = binary.path
+        if let cached = lazyModeProbeCache.get(key) {
+            return cached
+        }
+        let process = Process()
+        process.executableURL = binary
+        process.arguments = ["--help"]
+        let pipe = Pipe()
+        process.standardOutput = pipe
+        process.standardError = pipe
+        process.standardInput = FileHandle.nullDevice
+        var supported = false
+        do {
+            try process.run()
+            let deadline = Date().addingTimeInterval(10)
+            while process.isRunning && Date() < deadline {
+                try? await Task.sleep(for: .milliseconds(50))
+            }
+            if process.isRunning { process.terminate() }
+            let data = pipe.fileHandleForReading.readDataToEndOfFile()
+            supported = String(data: data, encoding: .utf8)?.contains("--lazy-mode") == true
+        } catch {
+            supported = false
+        }
+        lazyModeProbeCache.set(key, supported)
+        return supported
     }
 
     /// Locates `llama-server`: PATH first (Homebrew installs link it), then

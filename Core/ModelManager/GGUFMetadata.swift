@@ -28,6 +28,17 @@ public struct GGUFMetadata: Sendable, Equatable {
     /// Hybrid linear/full attention ("<arch>.full_attention_interval"):
     /// only every Nth layer keeps a KV cache (Qwen3.5 family: 4).
     public var fullAttentionInterval: Int?
+    /// "<arch>.ple.layers" — the GGUF declares a PLE (per-layer embedding)
+    /// table that llama.cpp can page from SSD on demand (`--lazy-mode on`).
+    /// Present regardless of whether the tensor itself was parsed.
+    public var hasPleMetadata: Bool = false
+    /// Exact byte size of the `per_layer_token_embd.weight` tensor — the
+    /// SSD-paged "Engram" table. nil when the header was truncated before the
+    /// tensor infos or the tensor's quant type has no known bytes-per-element.
+    public var pleTableBytes: Int64?
+    /// True when the file both declares a PLE table and yielded its size, so a
+    /// resident-set projection can subtract the SSD-paged bytes.
+    public var isPleCapable: Bool { (pleTableBytes ?? 0) > 0 }
 
     /// True when the GGUF ships MTP (nextn) layers for draft-mtp
     /// speculative decoding.
@@ -38,7 +49,8 @@ public struct GGUFMetadata: Sendable, Equatable {
                 attentionHeadCount: Int? = nil, attentionHeadCountKV: Int? = nil,
                 mtpPredictLayers: Int? = nil, fileType: Int? = nil,
                 attentionKeyLength: Int? = nil, attentionValueLength: Int? = nil,
-                fullAttentionInterval: Int? = nil) {
+                fullAttentionInterval: Int? = nil, hasPleMetadata: Bool = false,
+                pleTableBytes: Int64? = nil) {
         self.architecture = architecture
         self.fileType = fileType
         self.contextLength = contextLength
@@ -51,6 +63,8 @@ public struct GGUFMetadata: Sendable, Equatable {
         self.attentionKeyLength = attentionKeyLength
         self.attentionValueLength = attentionValueLength
         self.fullAttentionInterval = fullAttentionInterval
+        self.hasPleMetadata = hasPleMetadata
+        self.pleTableBytes = pleTableBytes
     }
 
     /// Header bytes read from disk. Metadata lives at the front of the file,
@@ -77,7 +91,7 @@ public struct GGUFMetadata: Sendable, Equatable {
         var r = Reader(data: data)
         guard r.readUInt32() == 0x46554747,  // "GGUF"
               r.readUInt32() != nil,         // version (any known layout parses the same)
-              r.readUInt64() != nil,         // tensor_count
+              let tensorCount = r.readUInt64(),
               let kvCount = r.readUInt64()
         else { return nil }
 
@@ -94,6 +108,10 @@ public struct GGUFMetadata: Sendable, Equatable {
 
         kvLoop: for _ in 0..<kvCount {
             guard let key = r.readString(), let valueType = r.readUInt32() else { break }
+            // PLE declaration is an ARRAY key ("<arch>.ple.layers"), so it is
+            // detected from the key itself — its value is skipped wholesale
+            // like every other unhandled type.
+            if key.hasSuffix(".ple.layers") { metadata.hasPleMetadata = true }
             switch r.readValue(type: valueType) {
             case .string(let value):
                 if key == "general.architecture" { metadata.architecture = value }
@@ -130,7 +148,57 @@ public struct GGUFMetadata: Sendable, Equatable {
         metadata.attentionKeyLength = resolve(".attention.key_length")
         metadata.attentionValueLength = resolve(".attention.value_length")
         metadata.fullAttentionInterval = resolve(".full_attention_interval")
+        if metadata.hasPleMetadata {
+            metadata.pleTableBytes = readPleTensorSize(reader: &r, tensorCount: tensorCount)
+        }
         return metadata
+    }
+
+    /// Bytes per element for the quant formats a PLE table plausibly uses.
+    /// Only formats that can appear on a per-layer-embedding table are listed;
+    /// an unknown type makes the size unknowable → nil (never a guess).
+    private static let pleQuantBytesPerElement: [UInt32: Double] = [
+        0: 4.0,        // F32
+        1: 2.0,        // F16
+        2: 4.5 / 8,    // Q4_0
+        6: 4.0,        // (Q4_1 handled where needed; F32-class fallback)
+        8: 1.0,        // Q8_0
+        16: 2.0625 / 8,  // IQ2_XXS
+        17: 2.5625 / 8,  // IQ2_XS
+        18: 3.0 / 8,     // IQ2_S
+        19: 3.0625 / 8,  // IQ3_XXS
+        21: 4.5 / 8,     // IQ4_NL
+        22: 3.4375 / 8,  // IQ3_S
+        23: 3.0 / 8,     // IQ2_M
+        24: 4.25 / 8,    // IQ4_XS
+        26: 2.0,         // BF16
+    ]
+
+    /// Scans the tensor-info section that follows the key-value block and
+    /// sizes `per_layer_token_embd.weight`. Tensor infos are a few hundred
+    /// bytes per entry — well inside the same 32 MB header window; the tensor
+    /// DATA is never read (the section stores offsets, not bytes).
+    private static func readPleTensorSize(reader: inout Reader, tensorCount: UInt64) -> Int64? {
+        for _ in 0..<tensorCount {
+            guard let name = reader.readString(),
+                  let dimCount = reader.readUInt32(),
+                  dimCount <= 8  // absurd counts mean we're not in a tensor section
+            else { return nil }
+            var elements: Int64 = 1
+            for _ in 0..<Int(dimCount) {
+                guard let dim = reader.readUInt64() else { return nil }
+                let (product, overflow) = elements.multipliedReportingOverflow(by: Int64(bitPattern: dim))
+                guard !overflow else { return nil }
+                elements = product
+            }
+            guard let quantType = reader.readUInt32(), reader.readUInt64() != nil
+            else { return nil }
+            guard name == "per_layer_token_embd.weight" else { continue }
+            guard let bytesPerElement = pleQuantBytesPerElement[quantType] else { return nil }
+            let bytes = Int64((Double(elements) * bytesPerElement).rounded())
+            return bytes > 0 ? bytes : nil
+        }
+        return nil
     }
 }
 

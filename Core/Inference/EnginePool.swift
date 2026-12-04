@@ -61,11 +61,13 @@ actor EnginePool {
             residents: [Resident],
             candidateDiskBytes: Int64,
             cleanUsableBudget: UInt64,
-            candidateFormat: CatalogModel.Format = .mlx
+            candidateFormat: CatalogModel.Format = .mlx,
+            ssdBacking: SSDBacking? = nil
         ) -> Bool {
             let candidate = MemoryAdvisor.projectedFootprint(
                 diskBytes: candidateDiskBytes,
-                format: candidateFormat)
+                format: candidateFormat,
+                ssdBacking: ssdBacking)
             let total = residents.reduce(candidate) { partial, resident in
                 let reserved = resident.reservedBytes > 0
                     ? resident.reservedBytes
@@ -74,6 +76,12 @@ actor EnginePool {
                         format: resident.format)
                 let (sum, overflow) = partial.addingReportingOverflow(reserved)
                 return overflow ? UInt64.max : sum
+            }
+            if let ssdBacking, candidateFormat == .gguf {
+                // An SSD-backed candidate runs on its own budget basis.
+                return MemoryAdvisor.verdictSsdBacked(
+                    projected: total,
+                    budget: MemoryAdvisor.cleanUsableBudgetSsdBacked).fitsLoad
             }
             return MemoryAdvisor.verdict(
                 projected: total,
@@ -136,8 +144,8 @@ actor EnginePool {
     var admitLoad: @Sendable (_ diskBytes: Int64) throws -> Void = { diskBytes in
         try MemoryAdvisor.admitLoad(diskBytes: diskBytes)
     }
-    private var admitLoadForFormat: @Sendable (_ diskBytes: Int64, _ format: CatalogModel.Format) throws -> Void = { diskBytes, format in
-        try MemoryAdvisor.admitLoad(diskBytes: diskBytes, format: format)
+    private var admitLoadForFormat: @Sendable (_ diskBytes: Int64, _ format: CatalogModel.Format, _ ssdBacking: SSDBacking?) throws -> Void = { diskBytes, format, ssdBacking in
+        try MemoryAdvisor.admitLoad(diskBytes: diskBytes, format: format, ssdBacking: ssdBacking)
     }
 
     init(gate: GenerationGate = GenerationGate(), maxResident: Int = 4) {
@@ -181,7 +189,7 @@ actor EnginePool {
     /// Test seam: swap the admission authority (actor-safe setter).
     func setAdmitLoad(_ block: @escaping @Sendable (_ diskBytes: Int64) throws -> Void) {
         admitLoad = block
-        admitLoadForFormat = { diskBytes, _ in try block(diskBytes) }
+        admitLoadForFormat = { diskBytes, _, _ in try block(diskBytes) }
     }
 
     // MARK: Queries
@@ -214,7 +222,8 @@ actor EnginePool {
     /// cannot be admitted even after evicting every idle resident.
     func activate(
         directory: URL, modelID: String, diskBytes: Int64,
-        format: CatalogModel.Format = .mlx, contextSize: Int? = nil
+        format: CatalogModel.Format = .mlx, contextSize: Int? = nil,
+        ssdBacking: SSDBacking? = nil
     ) async throws {
         touch(modelID)
         if engines[modelID] != nil {
@@ -229,7 +238,7 @@ actor EnginePool {
         let task = Task {
             try await self.performActivation(
                 directory: directory, modelID: modelID, diskBytes: diskBytes,
-                format: format, contextSize: contextSize)
+                format: format, contextSize: contextSize, ssdBacking: ssdBacking)
         }
         activations[modelID] = task
         defer { activations[modelID] = nil }
@@ -247,12 +256,18 @@ actor EnginePool {
 
     private func performActivation(
         directory: URL, modelID: String, diskBytes: Int64,
-        format: CatalogModel.Format, contextSize: Int?
+        format: CatalogModel.Format, contextSize: Int?,
+        ssdBacking: SSDBacking? = nil
     ) async throws {
         if engines[modelID] != nil {
             activateResident(modelID)
             return
         }
+        // SSD-backed (PLE) detection lives here so every caller benefits:
+        // a GGUF that declares a paged per-layer-embedding table admits
+        // against its RESIDENT projection, not the whole file.
+        let resolvedSSD = ssdBacking
+            ?? (format == .gguf ? MemoryAdvisor.ssdBacking(forModelAt: directory) : nil)
         await refreshExternalReservations()
 
         // Make room: residency cap first, then memory budget. Each eviction
@@ -264,19 +279,21 @@ actor EnginePool {
                 residents: Array(residents.values),
                 candidateDiskBytes: diskBytes,
                 cleanUsableBudget: MemoryAdvisor.cleanUsableBudget,
-                candidateFormat: format)
-            || !admissible(diskBytes: diskBytes, format: format) {
+                candidateFormat: format, ssdBacking: resolvedSSD)
+            || !admissible(diskBytes: diskBytes, format: format, ssdBacking: resolvedSSD) {
             guard let victim = Planner.evictionCandidates(
                 residents: Array(residents.values), activeModelID: modelID).first
             else { break }
             await evict(modelID: victim.modelID)
         }
         // Final hard admission — never bypass the advisor's safety stops.
-        try admitLoadForFormat(diskBytes, format)
+        try admitLoadForFormat(diskBytes, format, resolvedSSD)
 
         let engine = engineFactory(format, gate)
         do {
-            try await engine.load(directory: directory, modelID: modelID, diskBytes: diskBytes, contextSize: contextSize)
+            try await engine.load(
+                directory: directory, modelID: modelID, diskBytes: diskBytes,
+                contextSize: contextSize, ssdBacking: resolvedSSD)
         } catch {
             await engine.unload()
             throw error
@@ -292,7 +309,7 @@ actor EnginePool {
             reservedBytes: max(
                 MemoryAdvisor.projectedFootprint(
                     diskBytes: diskBytes,
-                    format: format),
+                    format: format, ssdBacking: resolvedSSD),
                 measuredExternal))
         activeModelID = modelID
         pressureModelID = modelID
@@ -301,8 +318,9 @@ actor EnginePool {
     }
 
     /// True when the advisor would admit this load right now.
-    private func admissible(diskBytes: Int64, format: CatalogModel.Format) -> Bool {
-        (try? admitLoadForFormat(diskBytes, format)) != nil
+    private func admissible(diskBytes: Int64, format: CatalogModel.Format,
+                            ssdBacking: SSDBacking? = nil) -> Bool {
+        (try? admitLoadForFormat(diskBytes, format, ssdBacking)) != nil
     }
 
     /// Unloads and removes one resident engine (LRU eviction path).
@@ -337,7 +355,10 @@ actor EnginePool {
                 max(
                     MemoryAdvisor.projectedFootprint(
                         diskBytes: resident.diskBytes,
-                        format: resident.format),
+                        format: resident.format,
+                        ssdBacking: resident.format == .gguf
+                            ? MemoryAdvisor.ssdBacking(forModelAt: resident.directory)
+                            : nil),
                     measured))
             residents[modelID] = resident
         }

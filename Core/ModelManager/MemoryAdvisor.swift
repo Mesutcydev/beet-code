@@ -1,6 +1,24 @@
 import Darwin
 import Foundation
 
+/// A GGUF whose per-layer embedding (PLE / "Engram") table is paged from
+/// SSD on demand (llama.cpp `--lazy-mode on` + mmap). The weights
+/// deliberately exceed RAM: only the non-PLE tensors stay resident, so
+/// admission projects the RESIDENT bytes against a dedicated budget
+/// instead of the whole file against the normal one. Top-level and public —
+/// the `LLMEngine` protocol's SSD-aware load takes one, and a public
+/// requirement cannot name an internal type.
+public struct SSDBacking: Sendable, Equatable {
+    /// On-disk bytes minus the SSD-paged table (i.e. what stays resident).
+    public let residentBytes: Int64
+    /// Byte size of the paged table, for logs and UI copy.
+    public let pagedBytes: Int64
+
+    public init(residentBytes: Int64, pagedBytes: Int64) {
+        self.residentBytes = residentBytes
+        self.pagedBytes = pagedBytes
+    }
+}
 
 /// The single authority for model-load admission decisions.
 ///
@@ -137,14 +155,89 @@ enum MemoryAdvisor {
         usableBudgetMinusCurrentFootprint(physical: physicalMemory, footprint: processFootprint)
     }
 
+    // MARK: SSD-backed (PLE) models
+
+    /// Fraction of physical RAM held back for the OS on the SSD-backed path.
+    /// File-backed mmap pages are kernel-reclaimable (a page-out re-reads from
+    /// SSD), so the normal 30% reserve is not required — but macOS, the app
+    /// and GPU still need room, hence a smaller, explicit reserve.
+    nonisolated(unsafe) static var osReserveFractionSsdBacked: Double = 0.09
+
+    /// Sniffs a GGUF model directory for a PLE table. Cheap (32 MB header
+    /// read) and cached per directory+size so card UI and admission share it.
+    static func ssdBacking(forModelAt directory: URL) -> SSDBacking? {
+        let ggufCandidates = (try? FileManager.default.contentsOfDirectory(
+            atPath: directory.path)) ?? []
+        guard let ggufName = ggufCandidates.first(where: { $0.hasSuffix(".gguf") }),
+              let attrs = try? FileManager.default.attributesOfItem(
+                atPath: directory.appendingPathComponent(ggufName).path),
+              let fileBytes = (attrs[.size] as? NSNumber)?.int64Value
+        else { return nil }
+        let key = "\(directory.path)#\(fileBytes)"
+        ssdBackingCacheLock.lock()
+        if ssdBackingCache.keys.contains(key) {
+            let cached = ssdBackingCache[key]
+            ssdBackingCacheLock.unlock()
+            return cached ?? nil
+        }
+        ssdBackingCacheLock.unlock()
+
+        let metadata = GGUFMetadata.read(from: directory.appendingPathComponent(ggufName))
+        var backing: SSDBacking?
+        if let metadata, metadata.isPleCapable, let pleBytes = metadata.pleTableBytes,
+           fileBytes > pleBytes {
+            backing = SSDBacking(
+                residentBytes: fileBytes - pleBytes,
+                pagedBytes: pleBytes)
+        }
+        ssdBackingCacheLock.lock()
+        ssdBackingCache[key] = backing
+        ssdBackingCacheLock.unlock()
+        return backing
+    }
+
+    private static let ssdBackingCacheLock = NSLock()
+    private nonisolated(unsafe) static var ssdBackingCache: [String: SSDBacking?] = [:]
+
+    /// Budget basis for an SSD-backed load: physical × (1 − ssdReserve) minus
+    /// this process's footprint.
+    static var cleanUsableBudgetSsdBacked: UInt64 {
+        usableBudgetSsdBacked(footprint: 0)
+    }
+
+    /// Budget basis for an SSD-backed load: physical × (1 − ssdReserve) minus
+    /// this process's footprint.
+    static func usableBudgetSsdBacked(footprint: UInt64? = nil) -> UInt64 {
+        let usableTotal = Double(physicalMemory) * (1.0 - osReserveFractionSsdBacked)
+        let used = footprint ?? processFootprint
+        let usable = UInt64(usableTotal)
+        return used >= usable ? 0 : usable - used
+    }
+
+    /// SSD-backed verdict: the whole point is that the projection exceeds the
+    /// normal budget, so the 60/95% bands do not apply — admitted iff the
+    /// projected RESIDENT peak fits the dedicated budget at all.
+    static func verdictSsdBacked(projected: UInt64, budget: UInt64) -> Verdict {
+        guard budget > 0 else { return .wontFit("No memory budget available to evaluate.") }
+        return projected <= budget
+            ? .marginal  // deliberately "marginal": file-backed paging is expected
+            : .wontFit("Projected resident peak \(ByteFormatter.bytes(projected)) exceeds the SSD-backed budget \(ByteFormatter.bytes(budget)).")
+    }
+
     // MARK: Verdicts
 
     /// Projected peak footprint for a model with the given on-disk byte size.
     static func projectedFootprint(
         diskBytes: Int64,
-        format: CatalogModel.Format = .mlx
+        format: CatalogModel.Format = .mlx,
+        ssdBacking: SSDBacking? = nil
     ) -> UInt64 {
         guard diskBytes > 0 else { return 0 }
+        if let ssdBacking, format == .gguf {
+            let resident = max(ssdBacking.residentBytes, 0)
+            let projected = Double(resident) + Double(ggufHeadroomReserveBytes)
+            return UInt64(min(projected, Double(UInt64.max / 2)))
+        }
         let overhead: Double
         let headroom: UInt64
         switch format {
@@ -163,10 +256,21 @@ enum MemoryAdvisor {
 
     static func budget(
         diskBytes: Int64,
-        format: CatalogModel.Format = .mlx
+        format: CatalogModel.Format = .mlx,
+        ssdBacking: SSDBacking? = nil
     ) -> Budget {
         let physical = physicalMemory
         let footprint = processFootprint
+        if let ssdBacking, format == .gguf {
+            let usable = usableBudgetSsdBacked(footprint: footprint)
+            let projected = projectedFootprint(diskBytes: diskBytes, format: format, ssdBacking: ssdBacking)
+            return Budget(
+                physicalTotal: physical,
+                usableBudget: usable,
+                currentFootprint: footprint,
+                projectedFootprint: projected,
+                verdict: verdictSsdBacked(projected: projected, budget: usable))
+        }
         let usable = usableBudgetMinusCurrentFootprint(physical: physical, footprint: footprint)
         let projected = format == .qwenStreaming
             ? (QwenStreamBudget.resolve(availableBytes: UInt64(Double(usable) * 0.95))?.reservedBytes
@@ -186,9 +290,15 @@ enum MemoryAdvisor {
     /// replacement before unloading the model that is currently working.
     static func freshLoadVerdict(
         diskBytes: Int64,
-        format: CatalogModel.Format = .mlx
+        format: CatalogModel.Format = .mlx,
+        ssdBacking: SSDBacking? = nil
     ) -> Verdict {
         let physical = physicalMemory
+        if let ssdBacking, format == .gguf {
+            let usable = UInt64(Double(physical) * (1.0 - osReserveFractionSsdBacked))
+            let projected = projectedFootprint(diskBytes: diskBytes, format: format, ssdBacking: ssdBacking)
+            return verdictSsdBacked(projected: projected, budget: usable)
+        }
         let usable = UInt64(Double(physical) * (1.0 - osReserveFraction))
         return verdict(
             projected: projectedFootprint(diskBytes: diskBytes, format: format),
@@ -212,10 +322,11 @@ enum MemoryAdvisor {
     static func admitLoad(
         diskBytes: Int64,
         format: CatalogModel.Format = .mlx,
+        ssdBacking: SSDBacking? = nil,
         thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
     ) throws {
         try checkTransientLoadGuards(thermalState: thermalState)
-        let verdict = budget(diskBytes: diskBytes, format: format).verdict
+        let verdict = budget(diskBytes: diskBytes, format: format, ssdBacking: ssdBacking).verdict
         if case .wontFit(let reason) = verdict {
             throw AdmissionError.wontFit(reason)
         }
@@ -227,10 +338,12 @@ enum MemoryAdvisor {
     static func admitFreshLoad(
         diskBytes: Int64,
         format: CatalogModel.Format = .mlx,
+        ssdBacking: SSDBacking? = nil,
         thermalState: ProcessInfo.ThermalState = ProcessInfo.processInfo.thermalState
     ) throws {
         try checkTransientLoadGuards(thermalState: thermalState)
-        if case .wontFit(let reason) = freshLoadVerdict(diskBytes: diskBytes, format: format) {
+        if case .wontFit(let reason) = freshLoadVerdict(
+            diskBytes: diskBytes, format: format, ssdBacking: ssdBacking) {
             throw AdmissionError.wontFit(reason)
         }
     }

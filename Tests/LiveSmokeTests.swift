@@ -205,6 +205,79 @@ final class LiveSmokeTests: XCTestCase {
         await engine.unload()
     }
 
+    /// Same agent path as the Qwen3.8 test above, pointed at the imported Qwen 4 GGUF.
+    func testQwen4NativeReadToolThroughAgentLoop() async throws {
+        guard ProcessInfo.processInfo.environment["BEETCODE_LIVE_QWEN4_AGENT"] == "1" else {
+            throw XCTSkip("Qwen4 agent tool smoke is opt-in (BEETCODE_LIVE_QWEN4_AGENT=1)")
+        }
+        let modelDir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(
+                "Library/Application Support/BeetCode/Models/qwen4-35b-a3b-uncensored-xs")
+        let modelFile = modelDir.appendingPathComponent("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS.gguf")
+        guard FileManager.default.fileExists(atPath: modelFile.path) else {
+            throw XCTSkip("Qwen4 GGUF model not installed")
+        }
+
+        let diskBytes = Int64(
+            (try FileManager.default.attributesOfItem(atPath: modelFile.path)[.size]
+                as? NSNumber)?.int64Value ?? 0)
+        // Under XCTest, ManagedInferenceRuntime.Kind.enabled is false, so the engine would fall
+        // back to Homebrew's llama-server (no --lazy-mode). Inject the installed PLE runtime
+        // explicitly, the same binary the app selects.
+        let engine = GGUFEngine(resolveCompatibilityRuntime: { modelID, _, _ in
+            ManagedInferenceRuntime.available().first {
+                $0.kind == .llamaCompatibility && $0.models.contains(modelID)
+            }
+        })
+        try await engine.load(
+            directory: modelDir,
+            modelID: "qwen4-35b-a3b-uncensored-xs",
+            diskBytes: diskBytes,
+            contextSize: 8_192)
+        defer { Task { await engine.unload() } }
+
+        let workspace = TempWorkspace()
+        workspace.write("VALUE_ALPHA", to: "value.txt")
+        var config = AgentLoop.Configuration()
+        config.maxTurns = 5
+        config.maxTokensPerTurn = 512
+        config.temperature = 0
+        config.checkpointingEnabled = false
+        config.contextWindowTokens = 8_192
+        config.allowSubagents = false
+        config.leanPrompt = true
+        let task = "Read value.txt with the available file tool and report its exact contents. Do not guess."
+        let loop = AgentLoop(
+            engine: engine,
+            workspace: workspace.workspace,
+            tools: [ReadFileTool(), WriteFileTool(), RunCommandTool()],
+            permissions: PermissionGate(
+                autoApproveEdits: false,
+                autoApproveCommands: false,
+                workspace: workspace.workspace),
+            configuration: config,
+            modelID: "qwen4-35b-a3b-uncensored-xs",
+            taskHint: task)
+
+        let collector = EventCollector()
+        let started = Date()
+        let stream = await loop.run(userMessage: task)
+        async let collection: Void = collector.start(stream)
+        let finish = await collector.waitForFinish(timeout: 240)
+        _ = await collection
+        let elapsed = Date().timeIntervalSince(started)
+
+        XCTAssertEqual(collector.toolCalls().map(\.name), ["read_file"])
+        guard case .completed(let answer)? = finish else {
+            return XCTFail("Qwen4 agent run did not complete: \(String(describing: finish))")
+        }
+        XCTAssertTrue(answer.contains("VALUE_ALPHA"), answer)
+        print(
+            "[qwen4-agent] PASS — native read_file → verified answer in "
+                + String(format: "%.3f", elapsed) + "s; " + answer)
+        await engine.unload()
+    }
+
     func testQwen38ReliabilityV2RepairsAndPassesSwiftTest() async throws {
         guard ProcessInfo.processInfo.environment["BEETCODE_LIVE_QWEN38_V2"] == "1" else {
             throw XCTSkip(

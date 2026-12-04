@@ -88,8 +88,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.beetcode.app
         PRODUCT_NAME: "Vamp Assistant"
         PRODUCT_MODULE_NAME: BeetCode
-        MARKETING_VERSION: "0.10.60"
-        CURRENT_PROJECT_VERSION: "139"
+        MARKETING_VERSION: "0.10.61"
+        CURRENT_PROJECT_VERSION: "140"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_APP_SANDBOX: NO
         # Beet Code must launch developer tools and operate on explicitly

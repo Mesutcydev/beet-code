@@ -776,6 +776,29 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
             }
         }
         Log.engine.info("GGUF server ready: \(modelID, privacy: .public) on port \(serverPort)")
+        // SSD-backed (PLE) models page expert weights in from the drive the first time
+        // a prompt routes to them, so the first real turn runs well below steady-state
+        // speed. A short throwaway generation moves that page-in into load. Best effort:
+        // if it fails, only the speedup is lost.
+        if resolvedSSD != nil {
+            await Self.warmUpPagedWeights(port: serverPort)
+        }
+    }
+
+    /// Runs a short generation against a freshly loaded PLE server and discards the output.
+    private static func warmUpPagedWeights(port: Int) async {
+        guard let url = URL(string: "http://127.0.0.1:\(port)/v1/completions") else { return }
+        var request = URLRequest(url: url, timeoutInterval: 90)
+        request.httpMethod = "POST"
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "prompt": "Describe three different kinds of weather and how they feel.",
+            "max_tokens": 32,
+            "temperature": 0,
+            "cache_prompt": false,
+        ] as [String: Any])
+        _ = try? await URLSession.shared.data(for: request)
+        Log.engine.info("PLE warm-up complete")
     }
 
     func unload() async {

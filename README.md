@@ -50,7 +50,7 @@ The resulting `Vamp-Assistant-iOS-*-unsigned.ipa` can be re-signed with AltStore
 
 Vamp Assistant can use [TinyFish Search](https://docs.tinyfish.ai/search-api) for current, ranked web sources, snippets, and URLs. Add the key in **Settings → Providers → TinyFish Search**; it is stored in the Mac Keychain and the read-only `web_search` tool is then available in Assistant, Code, browser-control, and bot runs. The assistant can pass a returned URL to `web_fetch` or the in-app browser for verification. For headless/CLI use, set `TINYFISH_API_KEY` before launching the host. No TinyFish key is bundled with the app.
 
-**Install:** [download the notarized Apple Silicon ZIP](https://github.com/Mesutcydev/vamp-assistant/releases/download/v0.10.58/Vamp-Assistant-0.10.58-build-137-public.zip), extract it, and move **Vamp Assistant.app** to Applications. Apple Silicon + macOS 15+.
+**Install:** [download the notarized Apple Silicon ZIP](https://github.com/Mesutcydev/vamp-assistant/releases/download/v0.10.59/Vamp-Assistant-0.10.59-build-138-public.zip), extract it, and move **Vamp Assistant.app** to Applications. Apple Silicon + macOS 15+.
 
 > This release is Developer ID signed and notarized by Apple. Sparkle checks for updates automatically; use **Vamp Assistant → Check for Updates…** to check manually.
 
@@ -78,6 +78,12 @@ to overwrite an existing version/build artifact; choose a new build number.
 See [release audit](docs/RELEASE-AUDIT-2026-09-04.md) and
 [implementation and verification log](docs/RELEASE-IMPROVEMENTS-2026-09-04.md)
 for the current release work.
+
+## v0.10.59 — QR-pinned TLS 1.3, Bonjour discovery & security hardening
+
+- Remote Sessions now serves QR-pinned TLS 1.3 (`LocalTLSServer` + per-Mac P-256 certificate) alongside Bonjour (`_vamp._tcp`) local discovery and automatic DHCP IP recovery.
+- Remote Unlock over LAN now requires verified TLS 1.3; cleartext LAN HTTP remains blocked.
+- Hardened command policy, web fetch, OAuth loopback, local API server limits, PTY lifecycle, MLX/agent concurrency, H.264/audio streaming, and UI/UX accessibility & motion across macOS and iOS.
 
 ## v0.10.58 — Quiet when idle
 
@@ -563,7 +569,7 @@ Project policy reference: [`docs/PROJECT-POLICY.md`](docs/PROJECT-POLICY.md).
 - 8 GB Macs: Qwen3 1.7B is the recommended first model; 4B is marginal; 7B+ is refused by the admission gate on this tier.
 
 
-Source for the current macOS release: [v0.10.58](https://github.com/Mesutcydev/vamp-assistant/tree/v0.10.58).
+Source for the current macOS release: [v0.10.59](https://github.com/Mesutcydev/vamp-assistant/tree/v0.10.59).
 
 ## Build
 

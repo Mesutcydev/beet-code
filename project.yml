@@ -88,8 +88,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.beetcode.app
         PRODUCT_NAME: "Vamp Assistant"
         PRODUCT_MODULE_NAME: BeetCode
-        MARKETING_VERSION: "0.10.59"
-        CURRENT_PROJECT_VERSION: "138"
+        MARKETING_VERSION: "0.10.60"
+        CURRENT_PROJECT_VERSION: "139"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_APP_SANDBOX: NO
         # Beet Code must launch developer tools and operate on explicitly
@@ -227,8 +227,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.beetcode.remote.ios
         PRODUCT_NAME: "Vamp Companion"
         PRODUCT_MODULE_NAME: BeetCodeRemoteIOS
-        MARKETING_VERSION: "0.10.65"
-        CURRENT_PROJECT_VERSION: "153"
+        MARKETING_VERSION: "0.10.66"
+        CURRENT_PROJECT_VERSION: "154"
         CODE_SIGN_ENTITLEMENTS: iOSApp/BeetCodeRemote.entitlements
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: iOSApp/Info.plist

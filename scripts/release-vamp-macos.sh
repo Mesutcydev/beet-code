@@ -36,6 +36,11 @@ cd "$ROOT"
 xcodegen generate
 VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' App/Info.plist)"
 BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' App/Info.plist)"
+if [[ "$VERSION" == *'$('* || "$BUILD" == *'$('* ]]; then
+  SETTINGS="$(xcodebuild -project BeetCode.xcodeproj -scheme BeetCode -configuration Release -showBuildSettings 2>/dev/null)"
+  [[ "$VERSION" == *'$('* ]] && VERSION="$(printf '%s\n' "$SETTINGS" | awk -F' = ' '/^[[:space:]]*MARKETING_VERSION = / {print $2; exit}')"
+  [[ "$BUILD" == *'$('* ]] && BUILD="$(printf '%s\n' "$SETTINGS" | awk -F' = ' '/^[[:space:]]*CURRENT_PROJECT_VERSION = / {print $2; exit}')"
+fi
 WORK="$ROOT/dist/macos-${VERSION}-build-${BUILD}"
 [[ ! -e "$WORK" ]] || { echo "Release work already exists: $WORK. Use the exported app with finalize-vamp-macos.sh." >&2; exit 1; }
 mkdir -p "$WORK"

@@ -11,67 +11,20 @@ struct RemoteAPIClient {
     var token: String?
     /// Injectable transport for deterministic delayed-response tests.
     var session: URLSession?
+    /// Base64url SHA-256 leaf certificate fingerprint pinned during QR/Bonjour pairing.
+    var pinnedFingerprint: String? = nil
 
-    /// The paired Mac never redirects API calls. Refusing redirects prevents
-    /// URLSession from replaying a bearer-authenticated request to a host the
-    /// user did not pair with.
-    private final class RedirectBlocker: NSObject, URLSessionTaskDelegate, @unchecked Sendable {
-        func urlSession(
-            _ session: URLSession,
-            task: URLSessionTask,
-            willPerformHTTPRedirection response: HTTPURLResponse,
-            newRequest request: URLRequest,
-            completionHandler: @escaping (URLRequest?) -> Void
-        ) {
-            completionHandler(nil)
-        }
+    private var activeAPISession: URLSession {
+        session ?? RemotePinnedSessionPool.bundle(for: pinnedFingerprint).api
     }
 
-    private static let redirectBlocker = RedirectBlocker()
+    private var activeControlSession: URLSession {
+        session ?? RemotePinnedSessionPool.bundle(for: pinnedFingerprint).control
+    }
 
-    /// Single-connection session so pipelined input stays ordered and snappy.
-    private static let controlSession: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpMaximumConnectionsPerHost = 1
-        configuration.timeoutIntervalForRequest = 2
-        configuration.timeoutIntervalForResource = 15
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.waitsForConnectivity = false
-        return URLSession(
-            configuration: configuration,
-            delegate: redirectBlocker,
-            delegateQueue: nil)
-    }()
-
-    /// Ordinary companion requests must not share a connection pool with
-    /// long-lived screen, audio, and terminal streams. A dedicated ephemeral
-    /// session prevents long streams from starving pairing and list refreshes.
-    /// Waiting for connectivity is important on a real iPhone because the
-    /// Local Network prompt and Tailscale route can settle after the request
-    /// begins; the request timeout still bounds an unavailable Mac.
-    private static let apiSession: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.httpMaximumConnectionsPerHost = 6
-        configuration.timeoutIntervalForRequest = 30
-        configuration.timeoutIntervalForResource = 45
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.waitsForConnectivity = true
-        return URLSession(
-            configuration: configuration,
-            delegate: redirectBlocker,
-            delegateQueue: nil)
-    }()
-
-    private static let streamSession: URLSession = {
-        let configuration = URLSessionConfiguration.ephemeral
-        configuration.timeoutIntervalForRequest = 24 * 60 * 60
-        configuration.requestCachePolicy = .reloadIgnoringLocalCacheData
-        configuration.waitsForConnectivity = true
-        return URLSession(
-            configuration: configuration,
-            delegate: redirectBlocker,
-            delegateQueue: nil)
-    }()
+    private var activeStreamSession: URLSession {
+        session ?? RemotePinnedSessionPool.bundle(for: pinnedFingerprint).stream
+    }
 
     func pair(code: String) async throws -> RemotePairResponse {
         try await request("api/pair", method: "POST", body: ["code": code], authorized: false, timeout: 30)
@@ -230,7 +183,7 @@ struct RemoteAPIClient {
         components?.queryItems = queryItems
         url = components?.url ?? url
         let request = try authorizedRequest(url: url, method: "GET")
-        let (data, response) = try await Self.apiSession.data(for: request)
+        let (data, response) = try await activeAPISession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw RemoteClientError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw Self.responseError(statusCode: http.statusCode, data: data)
@@ -308,7 +261,7 @@ struct RemoteAPIClient {
         request.timeoutInterval = 2
         request.httpBody = try JSONSerialization.data(withJSONObject: body)
         request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        let (data, response) = try await Self.controlSession.data(for: request)
+        let (data, response) = try await activeControlSession.data(for: request)
         return try decode(RemoteAcceptedResponse.self, data: data, response: response)
     }
 
@@ -332,7 +285,10 @@ struct RemoteAPIClient {
                         "multipart/mixed, multipart/x-mixed-replace, video/avc",
                         forHTTPHeaderField: "Accept")
 
-                    let chunks = Self.chunkStream(for: request, session: Self.streamSession)
+                    let chunks = Self.chunkStream(
+                        for: request,
+                        session: activeStreamSession,
+                        pinnedFingerprint: pinnedFingerprint)
                     var buffer = Data()
                     buffer.reserveCapacity(1024 * 1024)
                     var boundary = "beetframe"
@@ -499,13 +455,26 @@ struct RemoteAPIClient {
 
     private static func chunkStream(
         for request: URLRequest,
-        session: URLSession
+        session: URLSession,
+        pinnedFingerprint: String?
     ) -> AsyncThrowingStream<StreamEvent, Error> {
         AsyncThrowingStream { continuation in
             final class Receiver: NSObject, URLSessionDataDelegate, @unchecked Sendable {
                 let continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation
-                init(_ continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation) {
+                let pinningDelegate: RemoteTLSPinningDelegate
+                init(
+                    _ continuation: AsyncThrowingStream<StreamEvent, Error>.Continuation,
+                    pinnedFingerprint: String?
+                ) {
                     self.continuation = continuation
+                    self.pinningDelegate = RemoteTLSPinningDelegate(expectedFingerprint: pinnedFingerprint)
+                }
+                func urlSession(
+                    _ session: URLSession,
+                    didReceive challenge: URLAuthenticationChallenge,
+                    completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+                ) {
+                    pinningDelegate.urlSession(session, didReceive: challenge, completionHandler: completionHandler)
                 }
                 func urlSession(
                     _ session: URLSession,
@@ -546,7 +515,7 @@ struct RemoteAPIClient {
                 }
             }
 
-            let receiver = Receiver(continuation)
+            let receiver = Receiver(continuation, pinnedFingerprint: pinnedFingerprint)
             let delegateSession = URLSession(
                 configuration: session.configuration,
                 delegate: receiver,
@@ -739,7 +708,7 @@ struct RemoteAPIClient {
                     // shared URLSession can be busy with model/file requests;
                     // when it is, snapshots arrive in bursts and the iOS
                     // transcript appears to stop until the user taps Latest.
-                    let (bytes, response) = try await (session ?? Self.streamSession).bytes(for: request)
+                    let (bytes, response) = try await activeStreamSession.bytes(for: request)
                     guard let http = response as? HTTPURLResponse,
                           (200..<300).contains(http.statusCode) else {
                         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -782,7 +751,7 @@ struct RemoteAPIClient {
         request.timeoutInterval = 60
         request.httpBody = data
         request.setValue("application/octet-stream", forHTTPHeaderField: "Content-Type")
-        let (responseData, response) = try await Self.apiSession.data(for: request)
+        let (responseData, response) = try await activeAPISession.data(for: request)
         return try decode(RemoteFileAcceptedResponse.self, data: responseData, response: response)
     }
 
@@ -791,7 +760,7 @@ struct RemoteAPIClient {
               name != ".", name != ".." else { throw RemoteClientError.invalidResponse }
         // URL encodes the path itself; pre-encoding turns spaces into literal "%20" names.
         let request = try authorizedRequest(url: baseURL.appending(path: "api/files/\(name)"), method: "GET")
-        let (data, response) = try await (session ?? Self.apiSession).data(for: request)
+        let (data, response) = try await activeAPISession.data(for: request)
         guard let http = response as? HTTPURLResponse else { throw RemoteClientError.invalidResponse }
         guard (200..<300).contains(http.statusCode) else {
             throw Self.responseError(statusCode: http.statusCode, data: data)
@@ -898,7 +867,7 @@ struct RemoteAPIClient {
                     // connection pool. File/model requests on the regular
                     // session must never delay SSE snapshots, otherwise the
                     // phone appears frozen until the user taps Latest.
-                    let (bytes, response) = try await (session ?? Self.streamSession).bytes(for: request)
+                    let (bytes, response) = try await activeStreamSession.bytes(for: request)
                     guard let http = response as? HTTPURLResponse,
                           (200..<300).contains(http.statusCode) else {
                         let statusCode = (response as? HTTPURLResponse)?.statusCode ?? 0
@@ -1004,7 +973,7 @@ struct RemoteAPIClient {
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
         }
         do {
-            let (data, response) = try await (session ?? Self.apiSession).data(for: request)
+            let (data, response) = try await activeAPISession.data(for: request)
             return try decode(Response.self, data: data, response: response)
         } catch is CancellationError {
             throw CancellationError()

@@ -197,6 +197,8 @@ targets:
         CFBundleVersion: "$(CURRENT_PROJECT_VERSION)"
         ITSAppUsesNonExemptEncryption: false
         NSLocalNetworkUsageDescription: "Vamp Companion connects to Vamp Assistant running on your trusted Mac."
+        NSBonjourServices:
+          - "_vamp._tcp"
         NSCameraUsageDescription: "Vamp Companion scans the one-time pairing QR code shown by your Mac."
         NSMicrophoneUsageDescription: "Vamp Companion can dictate text onto your Mac from the Control keyboard."
         NSSpeechRecognitionUsageDescription: "Vamp Companion turns on-device speech into keystrokes on your Mac."

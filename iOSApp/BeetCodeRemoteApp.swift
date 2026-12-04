@@ -18,6 +18,7 @@ struct BeetCodeRemoteApp: App {
 /// can only be read from a view whose own environment is still the system's.
 private struct RemoteRootShell: View {
     let store: RemoteStore
+    @State private var recoveryBrowser = RemoteBonjourBrowser()
     @AppStorage("remoteAppearanceSetting") private var setting = RemoteAppearanceSetting.dark
     @AppStorage("remoteAccent") private var accent = AccentPalette.beetRed
     @Environment(\.colorScheme) private var systemScheme
@@ -38,6 +39,13 @@ private struct RemoteRootShell: View {
     private var effectiveSetting: RemoteAppearanceSetting { testAppearance ?? setting }
     private var appearance: RemoteAppearance { effectiveSetting.resolved(systemScheme) }
 
+    private var shouldBrowseForRecovery: Bool {
+#if DEBUG
+        if ProcessInfo.processInfo.environment["VAMP_REMOTE_TEST_SCREEN"] != nil { return false }
+#endif
+        return scenePhase == .active && store.hasSavedConnection && !store.isConnected
+    }
+
     var body: some View {
         RemoteRootView(store: store)
             // accent is a button *fill*; as a tint it left spinners and
@@ -52,6 +60,16 @@ private struct RemoteRootShell: View {
             .onChange(of: scenePhase) { _, phase in
                 if phase != .active { Task { await store.drafts.flush() } }
                 store.handleScenePhase(phase)
+            }
+            .onChange(of: shouldBrowseForRecovery, initial: true) { _, shouldBrowse in
+                if shouldBrowse {
+                    recoveryBrowser.start()
+                } else {
+                    recoveryBrowser.stop()
+                }
+            }
+            .onChange(of: recoveryBrowser.discovered) { _, discovered in
+                store.recoverFromBonjour(discovered)
             }
             .task {
                 _ = RemoteNotificationCenter.shared

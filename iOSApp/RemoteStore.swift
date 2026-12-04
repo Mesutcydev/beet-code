@@ -8,19 +8,31 @@ struct PairedBeetCodeComputer: Codable, Identifiable, Equatable {
     var baseURL: URL
     var tokenExpiresAt: Date?
     var networkKind: String?
+    /// Base64url SHA-256 leaf certificate fingerprint pinned during QR/Bonjour pairing.
+    var tlsFingerprint: String?
+    /// Stable per-Mac identifier used by Bonjour to follow DHCP IP changes.
+    var hostID: String?
+
+    var isTLSPinned: Bool {
+        baseURL.scheme?.lowercased() == "https" && !(tlsFingerprint ?? "").isEmpty
+    }
 
     init(
         id: UUID = UUID(),
         name: String? = nil,
         baseURL: URL,
         tokenExpiresAt: Date? = nil,
-        networkKind: String? = nil
+        networkKind: String? = nil,
+        tlsFingerprint: String? = nil,
+        hostID: String? = nil
     ) {
         self.id = id
         self.name = name ?? baseURL.host ?? "Vamp Assistant Mac"
         self.baseURL = baseURL
         self.tokenExpiresAt = tokenExpiresAt
         self.networkKind = networkKind
+        self.tlsFingerprint = tlsFingerprint
+        self.hostID = hostID
     }
 }
 
@@ -143,10 +155,14 @@ final class RemoteStore {
     var isMacReachable: Bool { isConnected }
     var connectionSubtitle: String {
         if isConnected {
+            let tlsPinned = activeComputer?.isTLSPinned == true
             switch activeComputer?.networkKind {
-            case "tailscale": return "Private over Tailscale"
-            case "localNetwork": return "Local network · HTTP"
-            default: return "Connected directly to your Mac"
+            case "tailscale":
+                return tlsPinned ? "Tailscale · TLS 1.3 pinned" : "Private over Tailscale"
+            case "localNetwork":
+                return tlsPinned ? "Local network · TLS 1.3 pinned" : "Local network · HTTP"
+            default:
+                return tlsPinned ? "Connected · TLS 1.3 pinned" : "Connected directly to your Mac"
             }
         }
         if requiresPairing { return "Enter the new code shown on your Mac" }
@@ -185,11 +201,13 @@ final class RemoteStore {
         case "localNetwork": network = "Local network"
         default: network = "Unknown"
         }
+        let transport = activeComputer?.isTLSPinned == true ? "TLS 1.3 pinned" : "HTTP"
         return """
         Vamp Companion connection diagnostics
         Client: \(version) (\(build))
         Host: \(hostStatus?.appVersion ?? "unreported") (\(hostStatus?.appBuild ?? "unreported"))
         Protocol: \(hostStatus?.protocolVersion.map(String.init) ?? "legacy")
+        Transport: \(transport)
         Connected: \(isConnected)
         Pairing required: \(requiresPairing)
         Network: \(network)
@@ -248,10 +266,20 @@ final class RemoteStore {
         defer { if generation == connectionGeneration { isConnecting = false } }
         do {
             let parsed = try Self.parse(address: address, explicitCode: code)
-            let response = try await RemoteAPIClient(baseURL: parsed.url, session: apiSession).pair(code: parsed.code)
+            let response = try await RemoteAPIClient(
+                baseURL: parsed.url,
+                session: apiSession,
+                pinnedFingerprint: parsed.tlsFingerprint
+            ).pair(code: parsed.code)
             try requireConnection(generation)
-            var computer = pairedComputers.first { $0.baseURL == parsed.url }
-                ?? PairedBeetCodeComputer(baseURL: parsed.url)
+            var computer = pairedComputers.first { existing in
+                if let hid = parsed.hostID, !hid.isEmpty, existing.hostID == hid { return true }
+                if let fp = parsed.tlsFingerprint, !fp.isEmpty, existing.tlsFingerprint == fp { return true }
+                return existing.baseURL == parsed.url
+            } ?? PairedBeetCodeComputer(baseURL: parsed.url)
+            computer.baseURL = parsed.url
+            if let fp = parsed.tlsFingerprint, !fp.isEmpty { computer.tlsFingerprint = fp }
+            if let hid = parsed.hostID, !hid.isEmpty { computer.hostID = hid }
             computer.tokenExpiresAt = Date(timeIntervalSince1970: response.expiresAt)
             try connectionStorage.saveToken(response.token, for: computer.id)
             if let index = pairedComputers.firstIndex(where: { $0.id == computer.id }) {
@@ -332,7 +360,8 @@ final class RemoteStore {
         }
         updateActiveComputer(
             networkKind: nextStatus.networkKind,
-            tokenExpiresAt: nextStatus.tokenExpiresAt.map { Date(timeIntervalSince1970: $0) })
+            tokenExpiresAt: nextStatus.tokenExpiresAt.map { Date(timeIntervalSince1970: $0) },
+            hostID: nextStatus.hostID)
         connectionLabel = nextStatus.isRunning ? nextStatus.phase.capitalized : "Connected"
         if let id = selectedSession?.id,
            sessions.contains(where: { $0.id == id }) {
@@ -1291,7 +1320,11 @@ final class RemoteStore {
 
     private var client: RemoteAPIClient? {
         guard let baseURL, let token else { return nil }
-        return RemoteAPIClient(baseURL: baseURL, token: token, session: apiSession)
+        return RemoteAPIClient(
+            baseURL: baseURL,
+            token: token,
+            session: apiSession,
+            pinnedFingerprint: activeComputer?.tlsFingerprint)
     }
 
     private func isCurrentConnection(_ generation: UInt64) -> Bool {
@@ -1385,16 +1418,49 @@ final class RemoteStore {
         connectionStorage.save(computers: pairedComputers, activeID: activeComputerID)
     }
 
-    private func updateActiveComputer(networkKind: String, tokenExpiresAt: Date?) {
+    private func updateActiveComputer(
+        networkKind: String,
+        tokenExpiresAt: Date?,
+        hostID: String? = nil
+    ) {
         guard let activeComputerID,
               let index = pairedComputers.firstIndex(where: { $0.id == activeComputerID }) else { return }
         var computer = pairedComputers[index]
         let previous = computer
         computer.networkKind = networkKind
         if let tokenExpiresAt { computer.tokenExpiresAt = tokenExpiresAt }
+        if computer.hostID == nil, let hostID, !hostID.isEmpty { computer.hostID = hostID }
         guard computer != previous else { return }
         pairedComputers[index] = computer
         saveComputerProfiles()
+    }
+
+    /// Follows local Wi-Fi DHCP IP changes for a paired Mac discovered via Bonjour.
+    /// For TLS-pinned Macs, requires an exact pinned certificate fingerprint match so
+    /// an untrusted LAN host can never redirect the client; TLS verification still
+    /// enforces the pin on every subsequent request.
+    func recoverFromBonjour(_ discovered: [DiscoveredVampMac]) {
+        guard hasSavedConnection, !connectionAvailable, !isConnecting,
+              let activeComputerID,
+              let index = pairedComputers.firstIndex(where: { $0.id == activeComputerID }) else { return }
+        var computer = pairedComputers[index]
+        let matched: DiscoveredVampMac?
+        if let pinned = computer.tlsFingerprint, !pinned.isEmpty {
+            matched = discovered.first { $0.isTLS && $0.tlsFingerprint == pinned }
+        } else if let hid = computer.hostID, !hid.isEmpty {
+            matched = discovered.first { $0.hostID == hid && !$0.isTLS }
+        } else {
+            matched = nil
+        }
+        guard let matched, let newURL = matched.baseURL, newURL != computer.baseURL else { return }
+        computer.baseURL = newURL
+        if computer.hostID == nil, let hid = matched.hostID, !hid.isEmpty {
+            computer.hostID = hid
+        }
+        pairedComputers[index] = computer
+        baseURL = newURL
+        saveComputerProfiles()
+        Task { await connectSaved(showFailure: false) }
     }
 
     private func handleAuthenticationError(_ error: Error, showAlert: Bool) -> Bool {
@@ -1587,7 +1653,10 @@ final class RemoteStore {
         }
     }
 
-    private static func parse(address: String, explicitCode: String) throws -> (url: URL, code: String) {
+    static func parse(
+        address: String,
+        explicitCode: String
+    ) throws -> (url: URL, code: String, tlsFingerprint: String?, hostID: String?) {
         let candidate = address.trimmingCharacters(in: .whitespacesAndNewlines)
         guard var components = URLComponents(string: candidate),
               let scheme = components.scheme?.lowercased(),
@@ -1595,7 +1664,14 @@ final class RemoteStore {
               let host = components.host, components.port != nil else {
             throw RemoteClientError.invalidAddress
         }
-        let queryCode = components.queryItems?.first(where: { $0.name == "pair" })?.value
+        let queryItems = components.queryItems ?? []
+        let queryCode = queryItems.first(where: { $0.name == "pair" })?.value
+        let rawFP = queryItems.first(where: { $0.name == "fp" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let rawHID = queryItems.first(where: { $0.name == "hid" })?.value?
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        let tlsFingerprint = (rawFP?.isEmpty == false) ? rawFP : nil
+        let hostID = (rawHID?.isEmpty == false) ? rawHID : nil
         components.path = ""
         components.query = nil
         components.fragment = nil
@@ -1603,7 +1679,7 @@ final class RemoteStore {
         if scheme == "http", !isPrivateHost(host) { throw RemoteClientError.insecurePublicAddress }
         let code = (queryCode ?? explicitCode).filter(\.isNumber)
         guard code.count == 6 else { throw RemoteClientError.invalidPairingCode }
-        return (url, code)
+        return (url, code, tlsFingerprint, hostID)
     }
 
     private static func isPrivateHost(_ host: String) -> Bool {

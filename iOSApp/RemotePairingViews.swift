@@ -9,6 +9,7 @@ struct PairingView: View {
     @State private var showScanner = false
     @State private var showManual = false
     @State private var showComputers = false
+    @State private var bonjour = RemoteBonjourBrowser()
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
@@ -31,7 +32,14 @@ struct PairingView: View {
                             focusedField: $focusedField,
                             savedAddress: store.savedMacAddress,
                             requiresPairing: store.requiresPairing,
-                            isConnecting: store.isConnecting, onScan: { showScanner = true },
+                            isConnecting: store.isConnecting,
+                            discoveredMacs: bonjour.discovered,
+                            onScan: { showScanner = true },
+                            onSelectDiscovered: { mac in
+                                address = mac.pairingAddress
+                                showManual = true
+                                focusedField = .code
+                            },
                             onReconnect: {
                                 if store.requiresPairing {
                                     address = store.savedMacAddress ?? address
@@ -81,9 +89,19 @@ struct PairingView: View {
             .keyboardDismissToolbar()
             .scrollDismissesKeyboard(.interactively)
             .onAppear {
+#if DEBUG
+                if ProcessInfo.processInfo.environment["VAMP_REMOTE_TEST_SCREEN"] == nil {
+                    bonjour.start()
+                }
+#else
+                bonjour.start()
+#endif
                 guard store.requiresPairing else { return }
                 address = store.savedMacAddress ?? address
                 showManual = true
+            }
+            .onDisappear {
+                bonjour.stop()
             }
         }
     }
@@ -206,7 +224,9 @@ struct PairingActions: View {
     let savedAddress: String?
     let requiresPairing: Bool
     let isConnecting: Bool
+    var discoveredMacs: [DiscoveredVampMac] = []
     let onScan: () -> Void
+    var onSelectDiscovered: (DiscoveredVampMac) -> Void = { _ in }
     let onReconnect: () -> Void
     let onForget: () -> Void
     let onConnect: () -> Void
@@ -241,6 +261,9 @@ struct PairingActions: View {
             }
                 .buttonStyle(RemotePrimaryButtonStyle())
             }
+            if !discoveredMacs.isEmpty {
+                NearbyMacsCard(macs: discoveredMacs, onSelect: onSelectDiscovered)
+            }
             DisclosureGroup(isExpanded: $showManual) {
                 VStack(spacing: 11) {
                     RemoteField(title: "Mac address", placeholder: "http://192.168.1.x:9575", text: $address, field: .address, focusedField: focusedField)
@@ -272,8 +295,85 @@ struct PairingActions: View {
         .padding(RemoteInstrument.Space.page)
         .remoteFaceplate()
         .animation(reduceMotion ? nil : RemoteInstrument.motion, value: showManual)
+        .animation(reduceMotion ? nil : RemoteInstrument.motion, value: discoveredMacs)
         .foregroundStyle(RemoteInstrument.ink)
 
+    }
+}
+
+private struct NearbyMacsCard: View {
+    @Environment(\.remoteAppearance) private var appearance
+    let macs: [DiscoveredVampMac]
+    let onSelect: (DiscoveredVampMac) -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 6) {
+                Image(systemName: "bonjour")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(BeetTheme.accentBright)
+                Text("Nearby Macs")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(RemoteInstrument.secondaryInk)
+                Spacer()
+                Text("Enter code after selecting")
+                    .font(.caption2)
+                    .foregroundStyle(RemoteInstrument.secondaryInk)
+            }
+            VStack(spacing: 6) {
+                ForEach(macs) { mac in
+                    Button { onSelect(mac) } label: {
+                        HStack(spacing: 10) {
+                            ZStack {
+                                Circle()
+                                    .fill(BeetTheme.surfaceStrong(appearance))
+                                    .frame(width: 34, height: 34)
+                                Image(systemName: "desktopcomputer")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundStyle(BeetTheme.accentBright)
+                            }
+                            VStack(alignment: .leading, spacing: 2) {
+                                HStack(spacing: 6) {
+                                    Text(mac.name)
+                                        .font(.subheadline.weight(.semibold))
+                                        .lineLimit(1)
+                                    if mac.isTLS {
+                                        Label("TLS 1.3", systemImage: "lock.fill")
+                                            .font(.caption2.weight(.semibold))
+                                            .foregroundStyle(BeetTheme.accentBright)
+                                            .padding(.horizontal, 6)
+                                            .padding(.vertical, 2)
+                                            .background(BeetTheme.accentBright.opacity(0.14), in: Capsule())
+                                    }
+                                }
+                                Text("\(mac.host):\(mac.port)")
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(BeetTheme.secondaryText(appearance))
+                                    .lineLimit(1)
+                            }
+                            Spacer()
+                            Image(systemName: "chevron.right")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(BeetTheme.secondaryText(appearance))
+                        }
+                        .padding(.horizontal, 10)
+                        .padding(.vertical, 8)
+                        .frame(minHeight: 44)
+                        .background(
+                            BeetTheme.surface(appearance),
+                            in: RoundedRectangle(cornerRadius: RemoteInstrument.controlRadius, style: .continuous))
+                        .overlay {
+                            RoundedRectangle(cornerRadius: RemoteInstrument.controlRadius, style: .continuous)
+                                .stroke(BeetTheme.line(appearance), lineWidth: 0.75)
+                        }
+                    }
+                    .buttonStyle(RemotePressButtonStyle())
+                    .accessibilityLabel("\(mac.name), \(mac.isTLS ? "TLS 1.3 pinned, " : "")\(mac.host) port \(mac.port)")
+                    .accessibilityHint("Fills in this Mac's address so you can enter the six-digit pairing code.")
+                }
+            }
+        }
+        .padding(.top, 2)
     }
 }
 

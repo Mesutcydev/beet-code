@@ -476,4 +476,75 @@ final class RemoteInstrumentRenderingTests: XCTestCase {
         // Truncated malformed payload must fail closed without trapping
         XCTAssertFalse(RemoteH264Decoder.avccContainsIDR(Data([0x00, 0x00, 0x00, 0x10, 0x65])))
     }
+
+    func testTLSPinningDelegateComputesBase64URLSHA256Fingerprint() {
+        // SHA-256("vamp-tls-pin") known base64url (43 chars, no padding)
+        let fp = RemoteTLSPinningDelegate.fingerprint(for: Data("vamp-tls-pin".utf8))
+        XCTAssertEqual(fp.count, 43)
+        XCTAssertFalse(fp.contains("+"))
+        XCTAssertFalse(fp.contains("/"))
+        XCTAssertFalse(fp.contains("="))
+        XCTAssertEqual(fp, RemoteTLSPinningDelegate.fingerprint(for: Data("vamp-tls-pin".utf8)))
+        XCTAssertNotEqual(fp, RemoteTLSPinningDelegate.fingerprint(for: Data("other-cert".utf8)))
+    }
+
+    func testPairedComputerCodableBackwardsCompatibilityAndTLSPinState() throws {
+        // Legacy persisted JSON without tlsFingerprint or hostID must decode cleanly.
+        let legacyJSON = Data(#"""
+        {
+          "id": "11111111-1111-1111-1111-111111111111",
+          "name": "Legacy Mac",
+          "baseURL": "http://192.168.1.10:9575"
+        }
+        """#.utf8)
+        let legacy = try JSONDecoder().decode(PairedBeetCodeComputer.self, from: legacyJSON)
+        XCTAssertEqual(legacy.name, "Legacy Mac")
+        XCTAssertNil(legacy.tlsFingerprint)
+        XCTAssertNil(legacy.hostID)
+        XCTAssertFalse(legacy.isTLSPinned)
+
+        // New pinned TLS 1.3 profile round-trips with isTLSPinned == true.
+        let pinned = PairedBeetCodeComputer(
+            name: "Studio Mac",
+            baseURL: URL(string: "https://192.168.1.42:9576")!,
+            networkKind: "localNetwork",
+            tlsFingerprint: "abc_123-XYZ",
+            hostID: "host-uuid-42")
+        XCTAssertTrue(pinned.isTLSPinned)
+        let encoded = try JSONEncoder().encode(pinned)
+        let decoded = try JSONDecoder().decode(PairedBeetCodeComputer.self, from: encoded)
+        XCTAssertEqual(decoded, pinned)
+        XCTAssertTrue(decoded.isTLSPinned)
+    }
+
+    @MainActor func testDiscoveredVampMacPairingAddressRoundTripsThroughStoreParse() throws {
+        let discovered = DiscoveredVampMac(
+            id: "host-42",
+            name: "Mesut's Mac",
+            host: "192.168.1.42",
+            port: 9576,
+            isTLS: true,
+            tlsFingerprint: "fp_test-123",
+            hostID: "host-42")
+        XCTAssertEqual(
+            discovered.pairingAddress,
+            "https://192.168.1.42:9576/?fp=fp_test-123&hid=host-42")
+
+        let parsed = try RemoteStore.parse(
+            address: discovered.pairingAddress,
+            explicitCode: "654321")
+        XCTAssertEqual(parsed.url.absoluteString, "https://192.168.1.42:9576")
+        XCTAssertEqual(parsed.code, "654321")
+        XCTAssertEqual(parsed.tlsFingerprint, "fp_test-123")
+        XCTAssertEqual(parsed.hostID, "host-42")
+
+        // QR URL carrying pair code + pin + hostID also parses cleanly without explicit code.
+        let qrParsed = try RemoteStore.parse(
+            address: "https://100.90.4.3:9576/?pair=123456&fp=qr_pin-99&hid=mac-99",
+            explicitCode: "")
+        XCTAssertEqual(qrParsed.url.absoluteString, "https://100.90.4.3:9576")
+        XCTAssertEqual(qrParsed.code, "123456")
+        XCTAssertEqual(qrParsed.tlsFingerprint, "qr_pin-99")
+        XCTAssertEqual(qrParsed.hostID, "mac-99")
+    }
 }

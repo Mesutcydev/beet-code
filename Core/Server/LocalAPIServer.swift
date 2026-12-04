@@ -88,6 +88,8 @@ public actor LocalAPIServer {
         /// exposed so a network-facing feature can apply per-client limits
         /// without trusting a forwarded header.
         public let remoteAddress: String
+        /// True when the request arrived over the TLS 1.3 `LocalTLSServer`.
+        public let isTLS: Bool
 
         public init(
             method: String,
@@ -95,7 +97,8 @@ public actor LocalAPIServer {
             query: [String: String] = [:],
             headers: [String: String] = [:],
             body: Data = Data(),
-            remoteAddress: String = "unknown"
+            remoteAddress: String = "unknown",
+            isTLS: Bool = false
         ) {
             self.method = method
             self.path = path
@@ -103,6 +106,7 @@ public actor LocalAPIServer {
             self.headers = headers
             self.body = body
             self.remoteAddress = remoteAddress
+            self.isTLS = isTLS
         }
 
         public var bodyJSON: LFJSONValue? {

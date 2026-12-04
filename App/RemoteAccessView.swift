@@ -180,9 +180,15 @@ struct RemoteAccessView: View {
     }
     @ViewBuilder private var networkHint: some View {
         if preview || appState.remoteNetworkKind == .tailscale {
-            Label("Connected through Tailscale", systemImage: "lock.shield").foregroundStyle(Theme.textSecondary)
+            Label(appState.remoteSessionHost.tlsPort != nil ? "Connected through Tailscale · TLS 1.3 pinned" : "Connected through Tailscale",
+                  systemImage: "lock.shield").foregroundStyle(Theme.success)
         } else if appState.remoteNetworkKind == .localNetwork {
-            Label("Local network · use trusted private Wi-Fi", systemImage: "wifi").foregroundStyle(Theme.warning)
+            if appState.remoteSessionHost.tlsPort != nil {
+                Label("Local network · TLS 1.3 pinned & Bonjour discoverable", systemImage: "lock.shield.fill")
+                    .foregroundStyle(Theme.success)
+            } else {
+                Label("Local network · use trusted private Wi-Fi", systemImage: "wifi").foregroundStyle(Theme.warning)
+            }
         } else { Label("Waiting for a network address", systemImage: "network.slash").foregroundStyle(Theme.textSecondary) }
     }
     private func confirmRevokeAll() {

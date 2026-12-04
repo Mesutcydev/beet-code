@@ -1,5 +1,7 @@
 import Foundation
 import AppKit
+import CryptoKit
+import Security
 import XCTest
 @testable import BeetCode
 
@@ -105,6 +107,137 @@ final class RemoteSessionTests: XCTestCase {
         XCTAssertFalse(RemoteSessionHost.isSecureRemoteUnlockPeer("192.168.1.44"))
         XCTAssertFalse(RemoteSessionHost.isSecureRemoteUnlockPeer("8.8.8.8"))
         XCTAssertFalse(RemoteSessionHost.isSecureRemoteUnlockPeer("unknown"))
+    }
+
+    func testSecureRemoteUnlockRequestAllowsPinnedTLSOverLANButBlocksCleartextLAN() {
+        let tlsLAN = LocalAPIServer.Request(
+            method: "POST",
+            path: "/api/control/unlock",
+            query: [:],
+            headers: [:],
+            body: Data(),
+            remoteAddress: "192.168.1.44",
+            isTLS: true)
+        XCTAssertTrue(RemoteSessionHost.isSecureRemoteUnlockRequest(tlsLAN))
+
+        let cleartextLAN = LocalAPIServer.Request(
+            method: "POST",
+            path: "/api/control/unlock",
+            query: [:],
+            headers: [:],
+            body: Data(),
+            remoteAddress: "192.168.1.44",
+            isTLS: false)
+        XCTAssertFalse(RemoteSessionHost.isSecureRemoteUnlockRequest(cleartextLAN))
+
+        let tailscaleHTTP = LocalAPIServer.Request(
+            method: "POST",
+            path: "/api/control/unlock",
+            query: [:],
+            headers: [:],
+            body: Data(),
+            remoteAddress: "100.90.4.3",
+            isTLS: false)
+        XCTAssertTrue(RemoteSessionHost.isSecureRemoteUnlockRequest(tailscaleHTTP))
+    }
+
+    func testTLSIdentityGeneratesValidP256CertificateAndFingerprint() throws {
+        let identity = try RemoteTLSIdentity.loadOrCreate(ephemeral: true)
+        XCTAssertFalse(identity.certificateDER.isEmpty)
+        XCTAssertEqual(identity.fingerprint.count, 43)
+        XCTAssertEqual(identity.fingerprint, RemoteTLSIdentity.fingerprint(for: identity.certificateDER))
+        XCTAssertFalse(identity.fingerprint.contains("+"))
+        XCTAssertFalse(identity.fingerprint.contains("/"))
+        XCTAssertFalse(identity.fingerprint.contains("="))
+        XCTAssertFalse(identity.hostID.isEmpty)
+    }
+
+    func testLocalTLSServerEndToEndPinnedHandshakeAndRejectsMismatch() async throws {
+        final class TestPinningDelegate: NSObject, URLSessionDelegate, @unchecked Sendable {
+            let expectedFingerprint: String?
+            init(_ expectedFingerprint: String?) { self.expectedFingerprint = expectedFingerprint }
+            func urlSession(
+                _ session: URLSession,
+                didReceive challenge: URLAuthenticationChallenge,
+                completionHandler: @escaping (URLSession.AuthChallengeDisposition, URLCredential?) -> Void
+            ) {
+                guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+                      let trust = challenge.protectionSpace.serverTrust else {
+                    completionHandler(.performDefaultHandling, nil)
+                    return
+                }
+                guard let expected = expectedFingerprint else {
+                    completionHandler(.performDefaultHandling, nil)
+                    return
+                }
+                guard let chain = SecTrustCopyCertificateChain(trust) as? [SecCertificate],
+                      let leaf = chain.first else {
+                    completionHandler(.cancelAuthenticationChallenge, nil)
+                    return
+                }
+                let der = SecCertificateCopyData(leaf) as Data
+                let actual = RemoteTLSIdentity.fingerprint(for: der)
+                if actual == expected {
+                    completionHandler(.useCredential, URLCredential(trust: trust))
+                } else {
+                    completionHandler(.cancelAuthenticationChallenge, nil)
+                }
+            }
+        }
+
+        let identity = try RemoteTLSIdentity.loadOrCreate(ephemeral: true)
+        let server = LocalTLSServer()
+        try await server.start(LocalTLSServer.Config(port: 0, identity: identity)) { request in
+            .response(.json(.object([
+                "ok": .bool(true),
+                "isTLS": .bool(request.isTLS),
+                "path": .string(request.path),
+            ]), status: 200))
+        }
+        let port = await server.actualPort
+        XCTAssertGreaterThan(port, 0)
+        let url = try XCTUnwrap(URL(string: "https://127.0.0.1:\(port)/api/ping"))
+
+        // 1. Matching certificate pin succeeds over TLS 1.3 and marks request.isTLS == true.
+        let matchingSession = URLSession(
+            configuration: .ephemeral,
+            delegate: TestPinningDelegate(identity.fingerprint),
+            delegateQueue: nil)
+        defer { matchingSession.invalidateAndCancel() }
+        let (data, response) = try await matchingSession.data(from: url)
+        let http = try XCTUnwrap(response as? HTTPURLResponse)
+        XCTAssertEqual(http.statusCode, 200)
+        let json = try LFJSONValue.decode(data)
+        XCTAssertEqual(json.objectValue?["isTLS"]?.boolValue, true)
+        XCTAssertEqual(json.objectValue?["path"]?.stringValue, "/api/ping")
+
+        // 2. Mismatched pin fails closed.
+        let wrongSession = URLSession(
+            configuration: .ephemeral,
+            delegate: TestPinningDelegate("AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"),
+            delegateQueue: nil)
+        defer { wrongSession.invalidateAndCancel() }
+        do {
+            _ = try await wrongSession.data(from: url)
+            XCTFail("Expected mismatched certificate pin to fail closed")
+        } catch {
+            // Expected TLS cancellation error.
+        }
+
+        // 3. Unpinned default trust rejects self-signed cert.
+        let unpinnedSession = URLSession(
+            configuration: .ephemeral,
+            delegate: TestPinningDelegate(nil),
+            delegateQueue: nil)
+        defer { unpinnedSession.invalidateAndCancel() }
+        do {
+            _ = try await unpinnedSession.data(from: url)
+            XCTFail("Expected unpinned self-signed certificate to be rejected")
+        } catch {
+            // Expected untrusted certificate error.
+        }
+
+        await server.stop()
     }
 
     func testRemoteUnlockLimiterAllowsFiveAttemptsThenRecovers() {

@@ -17,6 +17,10 @@ struct RemoteStatus: Decodable {
     let phase: String
     let queuedTasks: Int
     let macControl: RemoteMacControlStatus?
+    let tls: Bool?
+    let tlsPort: Int?
+    let tlsFingerprint: String?
+    let hostID: String?
 }
 
 struct RemoteMacControlStatus: Decodable, Equatable {

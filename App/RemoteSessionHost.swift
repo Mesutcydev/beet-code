@@ -204,6 +204,8 @@ final class RemoteSessionHost {
     var applyModelHandler: ((String, String?) async -> String?)?
     var configureRunHandler: ((RemoteRunOptions) -> Void)?
     private var server: LocalAPIServer?
+    private var tlsServer: LocalTLSServer?
+    private var tlsIdentity: RemoteTLSIdentity?
     private let macControlApplicationRegistry = RemoteControlApplicationRegistry()
     private var tokens: [String: Date] = [:]
     private let streamRegistry = RemoteStreamRegistry()
@@ -231,6 +233,9 @@ final class RemoteSessionHost {
     private var pairFailuresByAddress: [String: PairFailureWindow] = [:]
     private var remoteUnlockAttemptLimiter = RemoteUnlockAttemptLimiter()
     private(set) var boundPort: Int?
+    private(set) var tlsPort: Int?
+    private(set) var tlsFingerprint: String?
+    private(set) var hostID: String = RemoteTLSIdentity.stableHostID()
     private(set) var pairingCode = RemoteSessionHost.makePairingCode()
     private(set) var pairingExpiresAt = Date().addingTimeInterval(RemoteSessionHost.pairingLifetime)
     private(set) var networkHost: String?
@@ -256,7 +261,11 @@ final class RemoteSessionHost {
     var actualPort: Int? { boundPort }
 
     var pairingURL: String? {
-        guard let port = actualPort, let host = networkHost else { return nil }
+        guard let host = networkHost else { return nil }
+        if let tlsPort, let tlsFingerprint, !tlsFingerprint.isEmpty {
+            return "https://\(host):\(tlsPort)/?pair=\(pairingCode)&fp=\(tlsFingerprint)&hid=\(hostID)"
+        }
+        guard let port = actualPort else { return nil }
         return "http://\(host):\(port)/?pair=\(pairingCode)"
     }
 
@@ -286,6 +295,12 @@ final class RemoteSessionHost {
             }
             self.server = nil
             boundPort = nil
+        }
+        if let tlsServer {
+            await tlsServer.stop()
+            self.tlsServer = nil
+            tlsPort = nil
+            tlsFingerprint = nil
         }
 
         guard let endpoint else {
@@ -349,7 +364,64 @@ final class RemoteSessionHost {
         }
         server = nextServer
         boundPort = actualPort
+        await startTLSListener(httpPort: actualPort, allowLAN: allowLAN, resolver: resolver, generation: generation)
         refreshPairingState()
+    }
+
+    private func startTLSListener(
+        httpPort: Int,
+        allowLAN: Bool,
+        resolver: @escaping LocalAPIServer.RouteResolver,
+        generation: Int
+    ) async {
+        do {
+            let existingIdentity = tlsIdentity
+            let (identity, hostName): (RemoteTLSIdentity, String) = try await Task.detached(priority: .userInitiated) {
+                let id = try existingIdentity ?? RemoteTLSIdentity.loadOrCreate()
+                let name = Host.current().localizedName ?? ProcessInfo.processInfo.hostName
+                return (id, name.isEmpty ? "Vamp Assistant" : name)
+            }.value
+            guard !Task.isCancelled, generation == startGeneration else { return }
+            tlsIdentity = identity
+            hostID = identity.hostID
+            let preferredTLSPort = httpPort < 65_535 ? httpPort + 1 : 0
+            let bonjour: LocalTLSServer.BonjourConfig? = allowLAN ? .init(
+                serviceName: hostName,
+                txtRecord: [
+                    "v": "1",
+                    "hid": identity.hostID,
+                    "fp": identity.fingerprint,
+                    "http": "\(httpPort)",
+                    "name": hostName,
+                ]) : nil
+
+            let candidatePorts = preferredTLSPort > 0 ? [preferredTLSPort, 0] : [0]
+            for candidate in candidatePorts {
+                let attempt = LocalTLSServer()
+                do {
+                    try await attempt.start(
+                        .init(
+                            port: candidate,
+                            identity: identity,
+                            maxBodyBytes: Self.maxRemoteBodyBytes,
+                            bonjour: bonjour),
+                        routeResolver: resolver)
+                    guard !Task.isCancelled, generation == startGeneration else {
+                        await attempt.stop()
+                        return
+                    }
+                    let bound = await attempt.actualPort
+                    tlsServer = attempt
+                    tlsPort = bound
+                    tlsFingerprint = identity.fingerprint
+                    return
+                } catch {
+                    await attempt.stop()
+                }
+            }
+        } catch {
+            Log.app.warning("[tls] Could not start TLS 1.3 listener; continuing with HTTP: \(error.localizedDescription, privacy: .public)")
+        }
     }
 
     func stop() async {
@@ -357,6 +429,10 @@ final class RemoteSessionHost {
         cancelEventStreams(matching: nil)
         await RemoteMacControl.releaseAll()
         RemoteMacTerminal.close()
+        await tlsServer?.stop()
+        tlsServer = nil
+        tlsPort = nil
+        tlsFingerprint = nil
         await server?.stop()
         server = nil
         boundPort = nil
@@ -449,9 +525,13 @@ final class RemoteSessionHost {
                 "protocolVersion": .number(1),
                 "appVersion": .string(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "unknown"),
                 "appBuild": .string(Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? "unknown"),
-                "capabilities": .array(["sessions", "bots", "workspaces", "sharing", "stream-revocation", "chat-images"].map(LFJSONValue.string)),
+                "capabilities": .array(["sessions", "bots", "workspaces", "sharing", "stream-revocation", "chat-images", "tls-pinning", "bonjour"].map(LFJSONValue.string)),
                 "pairedClients": .number(Double(pairedClientCount)),
                 "networkKind": .string(networkKind?.rawValue ?? "unknown"),
+                "tls": .bool(request.isTLS),
+                "tlsPort": tlsPort.map { .number(Double($0)) } ?? .null,
+                "tlsFingerprint": tlsFingerprint.map(LFJSONValue.string) ?? .null,
+                "hostID": .string(hostID),
                 "tokenExpiresAt": tokenDigest(from: request).flatMap { tokens[$0] }.map { .number($0.timeIntervalSince1970) } ?? .null,
                 "activeSessionID": sessions.activeSessionID.map { .string($0.uuidString) } ?? .null,
                 "isRunning": .bool(sessions.isRunning),
@@ -1092,7 +1172,7 @@ final class RemoteSessionHost {
         let accessibility = ComputerPermission.accessibilityGranted
         let locked = ComputerPermission.sessionLocked
         let unlockEnabled = remoteMacUnlockAllowedHandler?() ?? false
-        let secureUnlockPath = Self.isSecureRemoteUnlockPeer(request.remoteAddress)
+        let secureUnlockPath = Self.isSecureRemoteUnlockRequest(request)
         let unlockAvailable = enabled && unlockEnabled && accessibility && secureUnlockPath
         let ready = enabled && screen && accessibility && !locked
         let bounds = ComputerEvents.quartzDisplayUnion()
@@ -1155,7 +1235,7 @@ final class RemoteSessionHost {
             return "Grant Accessibility to Vamp Assistant on the Mac."
         }
         if !securePath {
-            return "Remote Unlock requires the encrypted Tailscale connection."
+            return "Remote Unlock requires encrypted TLS 1.3 pairing or a Tailscale connection."
         }
         return "Enter the Mac login password. It is used once and never stored."
     }
@@ -1584,9 +1664,9 @@ final class RemoteSessionHost {
         guard request.body.count <= Self.maxUnlockBodyBytes else {
             return .response(json(["error": .string("Remote Unlock requests must be under 2 KB.")], status: 413))
         }
-        guard Self.isSecureRemoteUnlockPeer(request.remoteAddress) else {
+        guard Self.isSecureRemoteUnlockRequest(request) else {
             return .response(json([
-                "error": .string("Remote Unlock requires the encrypted Tailscale connection."),
+                "error": .string("Remote Unlock requires encrypted TLS 1.3 pairing or a Tailscale connection."),
             ], status: 403))
         }
         guard macControlAllowedHandler?() ?? false else {
@@ -2328,6 +2408,10 @@ final class RemoteSessionHost {
         return tokens[digest] != nil
     }
 
+    static func isSecureRemoteUnlockRequest(_ request: LocalAPIServer.Request) -> Bool {
+        request.isTLS || isSecureRemoteUnlockPeer(request.remoteAddress)
+    }
+
     static func isSecureRemoteUnlockPeer(_ address: String) -> Bool {
         if RemoteNetworkEndpointDiscovery.isTailscale(address) { return true }
         #if DEBUG
@@ -2478,9 +2562,9 @@ final class RemoteSessionHost {
               origin.query == nil,
               origin.fragment == nil else { return false }
         let originPort = origin.port ?? (scheme == "https" ? 443 : 80)
-        let expectedPort = hostComponents.port ?? 80
+        let expectedPort = hostComponents.port ?? (scheme == "https" ? 443 : 80)
         guard originPort == expectedPort,
-              expectedPort == boundPort else { return false }
+              (expectedPort == boundPort || expectedPort == tlsPort) else { return false }
 
         // The Host header alone is not an origin allowlist: a DNS-rebinding
         // page could make both Host and Origin attacker-controlled. Accept

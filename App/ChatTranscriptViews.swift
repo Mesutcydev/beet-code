@@ -768,8 +768,7 @@ struct MarkdownBlockView: View {
 
     private func tableCell(_ source: String, emphasized: Bool) -> some View {
         inline(source)
-            .font(.appProse(size: 13.5 * CGFloat(Theme.currentTextSize.scale),
-                          weight: emphasized ? .semibold : .regular))
+            .font(.appProse(size: 13.5, weight: emphasized ? .semibold : .regular))
             .padding(.horizontal, 12)
             .padding(.vertical, 9)
             .frame(minWidth: 120, alignment: .leading)
@@ -2147,18 +2146,27 @@ struct HyCodeBlock: View {
                 Text(language.flatMap { $0.isEmpty ? nil : $0.capitalized } ?? "Code")
                     .hyLabel()
                 Spacer(minLength: 0)
-                Button(didCopy ? "Copied" : "Copy") {
+                Button {
                     let pasteboard = NSPasteboard.general
                     pasteboard.clearContents()
                     pasteboard.setString(text, forType: .string)
                     didCopy = true
                     Task {
-                        try? await Task.sleep(for: .seconds(1.4))
+                        try? await Task.sleep(for: .seconds(1.5))
                         didCopy = false
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                            .font(.system(size: 10.5, weight: .semibold))
+                            .foregroundStyle(didCopy ? Hy.ok : Hy.text2)
+                            .contentTransition(.symbolEffect(.replace))
+                        Text(didCopy ? "Copied" : "Copy")
+                            .foregroundStyle(didCopy ? Hy.ok : Hy.text2)
                     }
                 }
                 .buttonStyle(HyButtonStyle(kind: .plain, height: 24))
-                .font(.system(size: 11))
+                .font(.system(size: 11, weight: .medium))
                 .accessibilityLabel(didCopy ? "Code copied" : "Copy code")
             }
             .padding(.leading, 16)

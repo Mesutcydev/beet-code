@@ -71,6 +71,35 @@ struct SessionListView: View {
             RemoteBackdrop()
             VStack(spacing: 0) {
                 SessionControlHeader(store: store, search: $search)
+                if let notice = store.backgroundNotice, !notice.isEmpty {
+                    HStack(spacing: 10) {
+                        Image(systemName: "info.circle.fill")
+                            .font(.caption.weight(.semibold))
+                            .foregroundStyle(RemoteInstrument.orange)
+                        Text(notice)
+                            .font(.caption)
+                            .foregroundStyle(RemoteInstrument.ink)
+                            .fixedSize(horizontal: false, vertical: true)
+                        Spacer(minLength: 4)
+                        Button {
+                            store.backgroundNotice = nil
+                        } label: {
+                            Image(systemName: "xmark")
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(RemoteInstrument.secondaryInk)
+                                .frame(width: 28, height: 28)
+                                .hitTarget(8)
+                        }
+                        .buttonStyle(RemotePressButtonStyle())
+                        .accessibilityLabel("Dismiss notice")
+                    }
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .background(RemoteInstrument.panel)
+                    .overlay(alignment: .bottom) {
+                        Rectangle().fill(RemoteInstrument.seam.opacity(0.45)).frame(height: 0.5)
+                    }
+                }
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 18) {
                         SessionQuickActions(onBots: { showBotRuns = true },

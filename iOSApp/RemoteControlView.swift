@@ -373,7 +373,7 @@ struct RemoteControlView: View {
     /// is never left letterboxed in another.
     @State private var assertedViewportAspect: Double?
     @State private var viewportResizeTask: Task<Void, Never>?
-    @State private var showStats = true
+    @State private var showStats = false
     @State private var fpsText = "—"
     @State private var bitrateText = "—"
     @State private var latencyText = "—"
@@ -514,31 +514,34 @@ struct RemoteControlView: View {
                     }
                 }
 
-                if isControlAvailable && !isInputAvailable {
-                    VStack {
-                        Text("View only · Grant Accessibility on the Mac to control it")
-                            .font(.caption.weight(.semibold))
-                            .foregroundStyle(.white)
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 8)
-                            .background(.black.opacity(0.72), in: Capsule())
-                            .padding(.top, max(proxy.safeAreaInsets.top, 12) + (reconnectBanner == nil ? 8 : 44))
+                if isControlAvailable && (!isInputAvailable || dragLocked) {
+                    VStack(spacing: 6) {
+                        if !isInputAvailable {
+                            Text("View only · Grant Accessibility on the Mac to control it")
+                                .font(.caption.weight(.semibold))
+                                .foregroundStyle(.white)
+                                .padding(.horizontal, 12)
+                                .padding(.vertical, 8)
+                                .background(.black.opacity(0.76), in: Capsule())
+                                .allowsHitTesting(false)
+                        }
+                        if dragLocked {
+                            Button {
+                                toggleDragLock()
+                            } label: {
+                                Label("Drag lock · tap to release", systemImage: "lock.fill")
+                                    .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                    .foregroundStyle(.white)
+                                    .padding(.horizontal, 11)
+                                    .padding(.vertical, 6)
+                                    .background(Color(red: 0.65, green: 0.15, blue: 0.31), in: Capsule())
+                            }
+                            .buttonStyle(RemoteKeyButtonStyle())
+                            .accessibilityLabel("Release drag lock")
+                        }
                         Spacer()
                     }
-                    .allowsHitTesting(false)
-                }
-
-                if isControlAvailable && dragLocked {
-                    VStack {
-                        Text("drag lock")
-                            .font(.system(size: 10, weight: .bold, design: .monospaced))
-                            .foregroundStyle(.black)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(Self.accent, in: Capsule())
-                            .padding(.top, max(proxy.safeAreaInsets.top, 12) + (reconnectBanner == nil ? 8 : 44))
-                        Spacer()
-                    }
+                    .padding(.top, max(proxy.safeAreaInsets.top, 12) + (reconnectBanner == nil ? 8 : 44))
                 }
 
                 if isControlAvailable, let errorText {
@@ -565,12 +568,14 @@ struct RemoteControlView: View {
                         sendKey: { key, modifiers in enqueue(.key(key, modifiers: modifiers)) },
                         onDismiss: { showKeyboard = false }
                     )
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                     .padding(.bottom, keyboardPad)
                 } else if hideChrome {
                     revealButton(bottomInset: max(proxy.safeAreaInsets.bottom, 10))
+                        .transition(.opacity)
                 } else {
                     classicBottomChrome(bottomInset: max(proxy.safeAreaInsets.bottom, 10))
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
                 }
             }
             .onAppear { updateStableViewport(proxy.size) }
@@ -940,6 +945,7 @@ struct RemoteControlView: View {
                     classicIconLabel(systemName: "display.2", active: false)
                 }
                 .buttonStyle(RemoteKeyButtonStyle())
+                .accessibilityLabel("Choose Mac display")
             }
             if sourceMode == .application {
                 Menu {
@@ -1003,12 +1009,13 @@ struct RemoteControlView: View {
                 Button { showStats.toggle() } label: { Label(showStats ? "Hide Stats" : "Stats", systemImage: "chart.bar") }
                 Divider()
                 Button {
-                    withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) { hideChrome = true }
+                    withAnimation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)) { hideChrome = true }
                 } label: { Label("Hide Controls", systemImage: "eye.slash") }
             } label: {
                 classicIconLabel(systemName: fillScreen ? "rectangle.arrowtriangle.2.outward" : "ellipsis", active: fillScreen)
             }
             .buttonStyle(RemoteKeyButtonStyle())
+            .accessibilityLabel("More control options")
 
             Rectangle()
                 .fill(Color.white.opacity(0.18))
@@ -1016,7 +1023,7 @@ struct RemoteControlView: View {
                 .padding(.horizontal, 2)
 
             classicIconButton(systemName: "eye.slash", accessibilityLabel: "Hide controls", dimmed: true) {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) { hideChrome = true }
+                withAnimation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)) { hideChrome = true }
             }
         }
         .padding(.horizontal, 4)
@@ -1074,7 +1081,7 @@ struct RemoteControlView: View {
         HStack {
             Spacer()
             Button {
-                withAnimation(reduceMotion ? nil : .spring(response: 0.28, dampingFraction: 0.82)) { hideChrome = false }
+                withAnimation(reduceMotion ? nil : .spring(duration: 0.24, bounce: 0)) { hideChrome = false }
             } label: {
                 Image(systemName: "eye")
                     .font(.system(size: 12, weight: .semibold))

@@ -42,7 +42,7 @@ struct DiagnosticsPanelView: View {
                     .foregroundStyle(.white)
                     .padding(.horizontal, 6)
                     .padding(.vertical, 2)
-                    .background(Theme.danger, in: Capsule())
+                    .background(Theme.dangerFill, in: Capsule())
                     .help("\(center.problemCount) warnings or errors recorded")
             }
             Spacer()

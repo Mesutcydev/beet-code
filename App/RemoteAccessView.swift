@@ -57,8 +57,9 @@ struct RemoteAccessView: View {
                         Toggle("Remote unlock from iPhone", isOn: $settings.remoteMacUnlockEnabled)
                             .disabled(!settings.remoteMacControlEnabled)
                         if settings.remoteMacControlEnabled {
-                            Text("Unlock works through Tailscale while this Mac is locked. Your login password is never stored or logged.")
+                            Text("Mac Control grants paired devices screen mirroring, input, and an interactive shell while this Mac is unlocked. Remote Unlock works only through encrypted Tailscale while locked — your login password is never stored or logged.")
                                 .font(.system(size: 12)).foregroundStyle(Theme.textSecondary)
+                                .fixedSize(horizontal: false, vertical: true)
                         }
                     }.toggleStyle(.switch).disabled(preview)
                     SettingsCard(title: "Mac permissions", icon: "hand.raised") {

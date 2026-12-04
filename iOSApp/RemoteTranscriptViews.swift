@@ -419,6 +419,7 @@ struct MarkdownText: View {
         var text: String
         var heading = 0
         var isCode = false
+        var language: String? = nil
     }
 
     // Parse only presentation boundaries; preserve incomplete streamed code fences.
@@ -426,9 +427,10 @@ struct MarkdownText: View {
         var result: [Block] = []
         var lines: [String] = []
         var code = false
+        var currentLanguage: String? = nil
         func flush() {
             if !lines.isEmpty {
-                result.append(Block(text: lines.joined(separator: "\n"), isCode: code))
+                result.append(Block(text: lines.joined(separator: "\n"), isCode: code, language: code ? currentLanguage : nil))
                 lines.removeAll(keepingCapacity: true)
             }
         }
@@ -436,6 +438,12 @@ struct MarkdownText: View {
             if line.hasPrefix("```") {
                 flush()
                 code.toggle()
+                if code {
+                    let hint = line.dropFirst(3).trimmingCharacters(in: .whitespacesAndNewlines)
+                    currentLanguage = hint.isEmpty ? nil : hint
+                } else {
+                    currentLanguage = nil
+                }
             } else if code {
                 lines.append(line)
             } else if line.trimmingCharacters(in: .whitespaces).isEmpty {
@@ -458,11 +466,7 @@ struct MarkdownText: View {
         VStack(alignment: .leading, spacing: 12) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 if block.isCode {
-                    ScrollView(.horizontal) {
-                        Text(block.text).font(.callout.monospaced())
-                            .textSelection(.enabled).padding(12)
-                    }
-                    .remoteRecess()
+                    RemoteCodeBlockCard(language: block.language, code: block.text)
                 } else {
                     Text((try? AttributedString(markdown: block.text,
                         options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(block.text))
@@ -475,6 +479,59 @@ struct MarkdownText: View {
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+private struct RemoteCodeBlockCard: View {
+    let language: String?
+    let code: String
+    @State private var didCopy = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(spacing: 8) {
+                Text(language.flatMap { $0.isEmpty ? nil : $0 } ?? "code")
+                    .font(.caption2.monospaced().weight(.semibold))
+                    .foregroundStyle(RemoteInstrument.secondaryInk)
+                    .textCase(.uppercase)
+                Spacer(minLength: 8)
+                Button {
+                    UIPasteboard.general.string = code
+                    didCopy = true
+                    Task {
+                        try? await Task.sleep(for: .seconds(1.5))
+                        didCopy = false
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
+                            .font(.caption2.weight(.semibold))
+                            .contentTransition(.symbolEffect(.replace))
+                        Text(didCopy ? "Copied" : "Copy")
+                            .font(.caption2.weight(.semibold))
+                    }
+                    .foregroundStyle(didCopy ? RemoteInstrument.green : RemoteInstrument.secondaryInk)
+                    .padding(.horizontal, 8)
+                    .frame(minHeight: 32)
+                    .hitTarget(6)
+                }
+                .buttonStyle(RemotePressButtonStyle())
+                .sensoryFeedback(.success, trigger: didCopy)
+                .accessibilityLabel(didCopy ? "Code copied" : "Copy code block")
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 4)
+            .overlay(alignment: .bottom) {
+                Rectangle().fill(RemoteInstrument.seam.opacity(0.35)).frame(height: 0.5)
+            }
+            ScrollView(.horizontal, showsIndicators: true) {
+                Text(verbatim: code)
+                    .font(.callout.monospaced())
+                    .textSelection(.enabled)
+                    .padding(12)
+            }
+        }
+        .remoteRecess()
     }
 }
 

@@ -876,8 +876,26 @@ final class CommandPolicyTests: XCTestCase {
         XCTAssertTrue(evaluate("git status").safeForAutoApproval)
         XCTAssertTrue(CommandPolicy().isPotentiallyMutating("git reset --hard"))
         XCTAssertTrue(CommandPolicy().isPotentiallyMutating("find . -delete"))
+        XCTAssertTrue(CommandPolicy().isPotentiallyMutating("ls; rm -rf ."))
+        XCTAssertTrue(CommandPolicy().isPotentiallyMutating("git branch -D main"))
         XCTAssertFalse(CommandPolicy().isPotentiallyMutating("git status"))
         XCTAssertFalse(CommandPolicy().isPotentiallyMutating("find . -name '*.swift'"))
+    }
+
+    func testCommandPolicyBlocksProcessSubstitutionAndDangerousFlags() {
+        XCTAssertFalse(evaluate("cat =(whoami)").safeForAutoApproval)
+        XCTAssertFalse(evaluate("(ls)").safeForAutoApproval)
+        XCTAssertFalse(evaluate("rg --pre evil pattern").safeForAutoApproval)
+        XCTAssertFalse(evaluate("rg --pre=evil pattern").safeForAutoApproval)
+        XCTAssertFalse(evaluate("find . -fprintf out.txt %p").safeForAutoApproval)
+        XCTAssertFalse(evaluate("find . -fprint0 out.txt").safeForAutoApproval)
+        XCTAssertFalse(evaluate("swift -e 'print(1)'").safeForAutoApproval)
+        XCTAssertFalse(evaluate("swift run").safeForAutoApproval)
+        XCTAssertFalse(evaluate("git branch -D main").safeForAutoApproval)
+        XCTAssertFalse(evaluate("git branch new-branch").safeForAutoApproval)
+        XCTAssertFalse(evaluate("git -c diff.external=evil diff").safeForAutoApproval)
+        XCTAssertTrue(evaluate("git branch --list").safeForAutoApproval)
+        XCTAssertTrue(evaluate("git branch").safeForAutoApproval)
     }
 
     func testUnknownExecutableDenied() {

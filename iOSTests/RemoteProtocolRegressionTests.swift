@@ -436,4 +436,44 @@ final class RemoteInstrumentRenderingTests: XCTestCase {
             window.rootViewController = nil
         }
     }
+
+    func testAcceptedResponseDecodesBothAcceptedAndOKHostPayloads() throws {
+        let acceptedOnly = try JSONDecoder().decode(
+            RemoteAcceptedResponse.self,
+            from: Data(#"{"accepted":true}"#.utf8))
+        XCTAssertTrue(acceptedOnly.isAccepted)
+
+        let deletedLegacy = try JSONDecoder().decode(
+            RemoteAcceptedResponse.self,
+            from: Data(#"{"ok":true,"deleted":true}"#.utf8))
+        XCTAssertTrue(deletedLegacy.isAccepted)
+        XCTAssertEqual(deletedLegacy.deleted, true)
+
+        let revokedLegacy = try JSONDecoder().decode(
+            RemoteAcceptedResponse.self,
+            from: Data(#"{"ok":true,"revoked":true}"#.utf8))
+        XCTAssertTrue(revokedLegacy.isAccepted)
+        XCTAssertEqual(revokedLegacy.revoked, true)
+    }
+
+    @MainActor func testDiagnosticsSetPhaseDeduplicatesRepeatedPlayingFrames() {
+        let diag = RemoteControlDiagnostics.shared
+        diag.resetSession()
+        let before = diag.crumbs.count
+        for _ in 0..<60 {
+            diag.setPhase("playing")
+        }
+        XCTAssertEqual(diag.crumbs.count, before + 1)
+    }
+
+    func testAVCCContainsIDRDetectsIDRAndRejectsNonIDR() {
+        // Length=2 (0x00000002), NAL type 5 (IDR = 0x65)
+        let idr = Data([0x00, 0x00, 0x00, 0x02, 0x65, 0x88])
+        XCTAssertTrue(RemoteH264Decoder.avccContainsIDR(idr))
+        // Length=2, NAL type 1 (non-IDR slice = 0x41)
+        let pFrame = Data([0x00, 0x00, 0x00, 0x02, 0x41, 0x9A])
+        XCTAssertFalse(RemoteH264Decoder.avccContainsIDR(pFrame))
+        // Truncated malformed payload must fail closed without trapping
+        XCTAssertFalse(RemoteH264Decoder.avccContainsIDR(Data([0x00, 0x00, 0x00, 0x10, 0x65])))
+    }
 }

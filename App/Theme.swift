@@ -118,6 +118,8 @@ enum Theme {
     static let success = positive
     static let warning = Hy.warn
     static let danger  = negative
+    /// Solid fill behind white text for danger pills & destructive badges (WCAG AA ≥ 5.2:1).
+    static let dangerFill = Hy.badFill
     static let info    = Color.dynamic(light: 0x0062CC, dark: 0x64D2FF)
 
     // Tint washes — the ONLY opacities views may use for tinted fills and

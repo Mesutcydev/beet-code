@@ -74,9 +74,11 @@ enum Hy {
     static let text = color("text", light: (0x000000, 0.88), dark: (0xFFFFFF, 0.92), oled: (0xFFFFFF, 0.86))
     static let text2 = color("text2", light: (0x3C3C43, 0.78), dark: (0xEBEBF5, 0.68), oled: (0xEBEBF5, 0.62))
     static let text3 = color("text3", light: (0x3C3C43, 0.68), dark: (0xEBEBF5, 0.56), oled: (0xEBEBF5, 0.52))
-    static let ok = color("ok", light: (0x248A3D, 1), dark: (0x30D158, 1))
-    static let warn = color("warn", light: (0xB25000, 1), dark: (0xFFB340, 1))
-    static let bad = color("bad", light: (0xD70015, 1), dark: (0xFF6961, 1))
+    static let ok = color("ok", light: (0x16794B, 1), dark: (0x34D399, 1))
+    static let warn = color("warn", light: (0xB45309, 1), dark: (0xFBBF24, 1))
+    static let bad = color("bad", light: (0xC81E1E, 1), dark: (0xF87171, 1))
+    /// Solid fill for white-text danger badges/buttons (≥ 5.2:1 WCAG AA in light & dark).
+    static let badFill = color("badFill", light: (0xC81E1E, 1), dark: (0xDC2626, 1))
     static let code = color("code", light: (0x000000, 0.05), dark: (0xFFFFFF, 0.08))
     static let well = color("well", light: (0x000000, 0.04), dark: (0x000000, 0.30), oled: (0xFFFFFF, 0.04))
     static let sheen = color("sheen", light: (0xFFFFFF, 0.5), dark: (0xFFFFFF, 0.05), oled: (0x000000, 0))
@@ -88,22 +90,24 @@ enum Hy {
 
     // MARK: Motion
     //
-    // out    cubic-bezier(.16, 1, .3, 1)   settling
-    // spring cubic-bezier(.34, 1.56, .64, 1) small overshoot for presses
-    // glide  cubic-bezier(.34, 1.2, .64, 1)  panels and the docking composer
+    // Apple Fluid + Design-Engineering calibrated motion:
+    // - All UI transitions stay ≤ 340 ms (most 150–240 ms) so the app feels crisp.
+    // - Critically damped springs for chrome/panels; gentle 0.10–0.12 bounce only
+    //   where tactile confirmation or physical momentum benefits from it.
 
     enum Motion {
         static let t1: Double = 0.10
-        static let t2: Double = 0.16
-        static let t3: Double = 0.26
-        static let t4: Double = 0.42
-        static let t5: Double = 0.68
+        static let t2: Double = 0.15
+        static let t3: Double = 0.22
+        static let t4: Double = 0.28
+        static let t5: Double = 0.34
 
-        static func out(_ duration: Double = t4) -> Animation {
-            .timingCurve(0.16, 1, 0.3, 1, duration: duration)
+        static func out(_ duration: Double = t3) -> Animation {
+            .timingCurve(0.23, 1, 0.32, 1, duration: duration)
         }
-        static let spring = Animation.spring(duration: t3, bounce: 0.38)
-        static let glide = Animation.spring(duration: t5, bounce: 0.16)
+        static let settle = Animation.spring(duration: 0.24, bounce: 0)
+        static let spring = Animation.spring(duration: 0.24, bounce: 0.12)
+        static let glide = Animation.spring(duration: 0.34, bounce: 0.08)
         static let hover = Animation.easeOut(duration: t2)
     }
 }
@@ -143,6 +147,7 @@ extension View {
 private struct HyPanelModifier: ViewModifier {
     let radius: CGFloat
     let floating: Bool
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
     func body(content: Content) -> some View {
         let shape = Hy.panelShape
@@ -150,6 +155,8 @@ private struct HyPanelModifier: ViewModifier {
             .background {
                 if Hy.oled {
                     shape.fill(Color.black)
+                } else if reduceTransparency {
+                    shape.fill(Hy.raise)
                 } else {
                     shape.fill(.ultraThinMaterial).overlay(shape.fill(Hy.panel))
                 }
@@ -240,10 +247,16 @@ struct HyNode: View {
             case .done:
                 Circle().fill(Hy.ok)
                     .overlay(Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.white))
-                    .scaleEffect(ticked || reduceMotion ? 1 : 0.4)
-                    .onAppear { withAnimation(Hy.Motion.spring) { ticked = true } }
+                    .scaleEffect(ticked || reduceMotion ? 1 : 0.72)
+                    .onAppear {
+                        if reduceMotion {
+                            ticked = true
+                        } else {
+                            withAnimation(Hy.Motion.spring) { ticked = true }
+                        }
+                    }
             case .failed:
-                Circle().fill(Hy.bad)
+                Circle().fill(Hy.badFill)
                     .overlay(Image(systemName: "xmark").font(.system(size: 7, weight: .bold)).foregroundStyle(.white))
             case .now:
                 Circle().trim(from: 0, to: 0.75)

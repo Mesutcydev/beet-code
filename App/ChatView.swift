@@ -64,8 +64,8 @@ struct ChatView: View {
         // transcript grows; a transparent root exposes the native window's
         // white backing for a frame and reads as a full-screen flash.
         .background(Hy.bg)
-        .animation(Hy.Motion.glide, value: isEmptyConversation)
-        .animation(Hy.Motion.out(Hy.Motion.t5), value: controller.activeSessionID)
+        .animation(reduceMotion ? nil : Hy.Motion.glide, value: isEmptyConversation)
+        .animation(reduceMotion ? nil : Hy.Motion.out(Hy.Motion.t4), value: controller.activeSessionID)
         .task {
             composerStore.attach(controller: controller, appState: appState)
         }
@@ -155,7 +155,7 @@ struct ChatView: View {
                     .allowsHitTesting(false)
             }
         }
-        .animation(Hy.Motion.spring, value: hasPendingGate)
+        .animation(reduceMotion ? nil : Hy.Motion.settle, value: hasPendingGate)
     }
 
     private var workspaceTrustBanner: some View {
@@ -314,6 +314,30 @@ struct ChatView: View {
                     break
                 }
             }
+            .overlay(alignment: .bottom) {
+                if !followsLatest {
+                    Button {
+                        followsLatest = true
+                        requestScroll(proxy, animated: !reduceMotion)
+                    } label: {
+                        HStack(spacing: 6) {
+                            Image(systemName: "arrow.down")
+                                .font(.system(size: 11, weight: .semibold))
+                            Text(controller.isRunning ? "Follow live" : "Jump to latest")
+                                .font(.system(size: 12, weight: .medium))
+                        }
+                        .foregroundStyle(Hy.text)
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                        .hyRaised(radius: 15, shadow: true)
+                    }
+                    .buttonStyle(HyTactilePressStyle())
+                    .padding(.bottom, dockHeight + 20)
+                    .transition(reduceMotion ? .opacity : .opacity.combined(with: .scale(scale: 0.95)).combined(with: .offset(y: 6)))
+                    .accessibilityLabel("Jump to latest message")
+                }
+            }
+            .animation(reduceMotion ? nil : Hy.Motion.out(Hy.Motion.t2), value: followsLatest)
             .onAppear {
                 cachedRows = Self.makeDisplayRows(controller.transcript)
                 requestScroll(proxy)

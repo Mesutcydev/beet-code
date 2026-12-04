@@ -6,6 +6,7 @@ struct RemoteShareSheet: View {
     let store: RemoteStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.remoteAppearance) private var appearance
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showFileImporter = false
     @State private var downloadedFile: DownloadedRemoteFile?
     @State private var confirmation: String?
@@ -34,7 +35,11 @@ struct RemoteShareSheet: View {
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.item], allowsMultipleSelection: false) { result in
                 guard case .success(let urls) = result, let url = urls.first else { return }
                 Task {
-                    if await store.uploadFile(url) { confirmation = "Sent \(url.lastPathComponent) to your Mac." }
+                    if await store.uploadFile(url) {
+                        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                            confirmation = "Sent \(url.lastPathComponent) to your Mac."
+                        }
+                    }
                 }
             }
             .sheet(item: $downloadedFile) { item in RemoteActivityView(items: [item.url]) }
@@ -42,14 +47,18 @@ struct RemoteShareSheet: View {
                 if let confirmation {
                     Text(confirmation).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
                         .padding(.horizontal, 15).padding(.vertical, 10)
-                        .background(Color.black.opacity(0.82), in: Capsule())
-                        .padding(.bottom, 18).transition(.move(edge: .bottom).combined(with: .opacity))
-                        .task {
+                        .background(Color.black.opacity(0.84), in: Capsule())
+                        .padding(.bottom, 18)
+                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                        .task(id: confirmation) {
                             try? await Task.sleep(for: .seconds(3))
-                            withAnimation(.easeOut(duration: 0.18)) { self.confirmation = nil }
+                            guard !Task.isCancelled else { return }
+                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { self.confirmation = nil }
                         }
                 }
             }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: confirmation)
+            .sensoryFeedback(.success, trigger: confirmation)
             .toolbarBackground(BeetTheme.background(appearance).opacity(0.92), for: .navigationBar)
         }
     }

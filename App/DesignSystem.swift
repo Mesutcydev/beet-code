@@ -13,16 +13,32 @@ import SwiftUI
 /// no longer uses it — that band is the system toolbar now.
 struct ToolbarMarkPressStyle: ButtonStyle {
     @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var hovering = false
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .background {
-                RoundedRectangle(cornerRadius: 6)
+                RoundedRectangle(cornerRadius: 6, style: .continuous)
                     .fill(Theme.textPrimary.opacity(isEnabled ? (configuration.isPressed ? 0.12 : (hovering ? 0.06 : 0)) : 0))
             }
+            .scaleEffect(configuration.isPressed && isEnabled && !reduceMotion ? 0.97 : 1)
             .opacity(isEnabled ? 1 : 0.45)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: configuration.isPressed)
             .onHover { hovering = $0 }
+    }
+}
+
+/// Subtle tactile press-scale style for frameless pills and rows (scale 0.97, 110ms ease-out).
+struct HyTactilePressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    var pressedScale: CGFloat = 0.975
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? pressedScale : 1)
+            .opacity(configuration.isPressed ? 0.88 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: configuration.isPressed)
     }
 }
 
@@ -39,6 +55,7 @@ struct VampSearchField: View {
     /// on the group, where a `textFields` query never looks.
     var identifier: String? = nil
     @FocusState private var localFocus: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var focused: Bool { focus?.wrappedValue ?? localFocus }
 
@@ -85,7 +102,7 @@ struct VampSearchField: View {
             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
                 .strokeBorder(focused ? Hy.accent.opacity(0.7) : (Hy.oled ? Hy.line2 : Hy.line),
                               lineWidth: focused ? 1.5 : 0.5))
-        .animation(Hy.Motion.hover, value: focused)
+        .animation(reduceMotion ? nil : Hy.Motion.hover, value: focused)
     }
 }
 

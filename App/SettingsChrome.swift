@@ -115,27 +115,29 @@ struct PaletteSwatchPicker: View {
             selection = palette
         } label: {
             ZStack {
+                if isSelected {
+                    Circle()
+                        .stroke(Theme.accentText, lineWidth: 2)
+                        .frame(width: 28, height: 28)
+                }
                 Circle()
                     .fill(swatchColor(palette))
                     .frame(width: 22, height: 22)
                     .overlay(
                         Circle()
-                            .strokeBorder(isSelected ? Theme.accent : Color.clear, lineWidth: 2)
+                            .strokeBorder(Color.primary.opacity(0.14), lineWidth: 0.75)
                     )
                 if isSelected {
-                    // Intentionally NOT themed: the swatch beneath is always
-                    // the palette's fixed light accent (see swatchColor), so
-                    // this checkmark is white in both appearances by design.
                     Image(systemName: "checkmark")
-                        .font(.app(size: 10, weight: .bold ))
+                        .font(.app(size: 10, weight: .bold))
                         .foregroundStyle(.white)
                         .shadow(color: .black.opacity(0.35), radius: 1)
                 }
             }
-            .frame(width: 26, height: 26)
+            .frame(width: 30, height: 30)
             .contentShape(Circle())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HyTactilePressStyle(pressedScale: 0.94))
         .lfHoverLift()
         .help(palette.label)
         .accessibilityLabel("\(palette.label) palette")

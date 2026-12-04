@@ -1528,12 +1528,14 @@ final class RemoteStore {
 
     func deselectSession(id: UUID) {
         guard requestedSessionID == id || selectedSession?.id == id else { return }
-        selectionGeneration &+= 1
-        requestedSessionID = nil
         sessionStreamTask?.cancel()
         sessionStreamTask = nil
         sessionStreamPhase = .stopped
         sessionStreamLastActivity = nil
+        // Preserve offline/fixture snapshots when no live client exists to reload them.
+        guard client != nil else { return }
+        selectionGeneration &+= 1
+        requestedSessionID = nil
         selectedSessionRevision = nil
         selectedSession = nil
         selectedSessionError = nil

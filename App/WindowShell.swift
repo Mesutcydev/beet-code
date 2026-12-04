@@ -85,6 +85,7 @@ struct WorkspaceNavigationRow: View {
     var selected = false
     let action: () -> Void
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     var body: some View {
         Button(action: action) {
             HStack(spacing: 8) {
@@ -101,9 +102,9 @@ struct WorkspaceNavigationRow: View {
             .overlay(RoundedRectangle(cornerRadius: 6, style: .continuous)
                 .strokeBorder(selected && Hy.oled ? Hy.accent.opacity(0.7) : .clear, lineWidth: 1))
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HyTactilePressStyle(pressedScale: 0.985))
         .onHover { hovering = $0 }
-        .animation(Hy.Motion.hover, value: hovering)
+        .animation(reduceMotion ? nil : Hy.Motion.hover, value: hovering)
         .accessibilityLabel(title)
         .accessibilityAddTraits(selected ? .isSelected : [])
     }

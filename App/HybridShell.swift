@@ -127,6 +127,7 @@ struct HyTitlePill: View {
     let action: () -> Void
     @State private var hovering = false
     @Environment(\.controlActiveState) private var activeState
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
@@ -151,9 +152,9 @@ struct HyTitlePill: View {
             .overlay(Capsule().strokeBorder(Hy.oled ? Hy.line2 : .clear, lineWidth: 0.5))
             .contentShape(Capsule())
         }
-        .buttonStyle(.plain)
+        .buttonStyle(HyTactilePressStyle(pressedScale: 0.985))
         .onHover { hovering = $0 }
-        .animation(Hy.Motion.hover, value: hovering)
+        .animation(reduceMotion ? nil : Hy.Motion.hover, value: hovering)
         .help("Switch chat or run a command (⌘K)")
         .accessibilityLabel("\(title). Switch chat or run a command")
         .accessibilityIdentifier("command-palette-toggle")

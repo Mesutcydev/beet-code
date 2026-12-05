@@ -43,11 +43,12 @@ enum Hy {
         static let hero: CGFloat = 32      // 40 line
     }
 
-    // MARK: Colour
+    // MARK: Colour — Field Unit
     //
-    // dark  #1C1C1E ground, #2A2A2D raised, white text at 92 / 68 / 56 %
-    // light #FFFFFF ground, black text at 88 / 78 / 68 %
-    // OLED  #000 everywhere, hairlines instead of fills, text 86 / 62 / 52 %
+    // light #E8E7E3 warm grey ground, #F6F5F2 modules, near-black ink
+    // dark  #111111 "black edition" ground, #1C1C1C modules, bone ink
+    // OLED  #000 everywhere, hairlines instead of fills
+    // Third-tier ink holds 4.5:1 on both ground and module.
 
     private typealias RGBA = (hex: UInt32, alpha: CGFloat)
 
@@ -64,29 +65,57 @@ enum Hy {
         })
     }
 
-    static let bg = color("bg", light: (0xFFFFFF, 1), dark: (0x1C1C1E, 1), oled: (0x000000, 1))
-    static let panel = color("panel", light: (0xF2F2F5, 0.9), dark: (0x2A2A2D, 0.86), oled: (0x000000, 1))
-    static let raise = color("raise", light: (0xFFFFFF, 1), dark: (0x2A2A2D, 1), oled: (0x000000, 1))
-    static let hover = color("hover", light: (0x000000, 0.04), dark: (0xFFFFFF, 0.06))
-    static let sel = color("sel", light: (0x000000, 0.07), dark: (0xFFFFFF, 0.10), oled: (0xFFFFFF, 0.09))
-    static let line = color("line", light: (0x000000, 0.08), dark: (0xFFFFFF, 0.08), oled: (0xFFFFFF, 0.10))
-    static let line2 = color("line2", light: (0x000000, 0.13), dark: (0xFFFFFF, 0.14), oled: (0xFFFFFF, 0.16))
-    static let text = color("text", light: (0x000000, 0.88), dark: (0xFFFFFF, 0.92), oled: (0xFFFFFF, 0.86))
-    static let text2 = color("text2", light: (0x3C3C43, 0.78), dark: (0xEBEBF5, 0.68), oled: (0xEBEBF5, 0.62))
-    static let text3 = color("text3", light: (0x3C3C43, 0.68), dark: (0xEBEBF5, 0.56), oled: (0xEBEBF5, 0.52))
-    static let ok = color("ok", light: (0x16794B, 1), dark: (0x34D399, 1))
+    static let bg = color("bg", light: (0xE8E7E3, 1), dark: (0x111111, 1), oled: (0x000000, 1))
+    static let panel = color("panel", light: (0xE0DFDA, 0.92), dark: (0x181818, 0.9), oled: (0x000000, 1))
+    static let raise = color("raise", light: (0xF6F5F2, 1), dark: (0x1C1C1C, 1), oled: (0x000000, 1))
+    static let hover = color("hover", light: (0x000000, 0.05), dark: (0xFFFFFF, 0.06))
+    static let sel = color("sel", light: (0x000000, 0.08), dark: (0xFFFFFF, 0.10), oled: (0xFFFFFF, 0.09))
+    static let line = color("line", light: (0x2B2721, 0.12), dark: (0xFFFFFF, 0.08), oled: (0xFFFFFF, 0.10))
+    static let line2 = color("line2", light: (0x2B2721, 0.20), dark: (0xFFFFFF, 0.14), oled: (0xFFFFFF, 0.16))
+    static let text = color("text", light: (0x151515, 1), dark: (0xEDEDED, 1), oled: (0xFFFFFF, 0.86))
+    static let text2 = color("text2", light: (0x4F4E4A, 1), dark: (0xA6A49E, 1), oled: (0xEBEBF5, 0.62))
+    static let text3 = color("text3", light: (0x67655F, 1), dark: (0x8A8883, 1), oled: (0xEBEBF5, 0.52))
+    static let ok = color("ok", light: (0x1E8E3E, 1), dark: (0x2DB84C, 1))
     static let warn = color("warn", light: (0xB45309, 1), dark: (0xFBBF24, 1))
     static let bad = color("bad", light: (0xC81E1E, 1), dark: (0xF87171, 1))
     /// Solid fill for white-text danger badges/buttons (≥ 5.2:1 WCAG AA in light & dark).
     static let badFill = color("badFill", light: (0xC81E1E, 1), dark: (0xDC2626, 1))
     static let code = color("code", light: (0x000000, 0.05), dark: (0xFFFFFF, 0.08))
-    static let well = color("well", light: (0x000000, 0.04), dark: (0x000000, 0.30), oled: (0xFFFFFF, 0.04))
+    static let well = color("well", light: (0x000000, 0.05), dark: (0x000000, 0.35), oled: (0xFFFFFF, 0.04))
     static let sheen = color("sheen", light: (0xFFFFFF, 0.5), dark: (0xFFFFFF, 0.05), oled: (0x000000, 0))
-    static let shadow = color("shadow", light: (0x000000, 0.08), dark: (0x000000, 0.28), oled: (0x000000, 0))
+    static let shadow = color("shadow", light: (0x000000, 0.06), dark: (0x000000, 0.40), oled: (0x000000, 0))
     static let scrim = color("scrim", light: (0x000000, 0.12), dark: (0x000000, 0.28))
+
+    // Field Unit hardware parts, the same values the iOS companion ships.
+    /// The composer body and other housings.
+    static let chassis = color("chassis", light: (0xEFEEEA, 1), dark: (0x181818, 1), oled: (0x000000, 1))
+    /// Recessed slot cut into a chassis: the editor, LED tracks.
+    static let track = color("track", light: (0xDEDDD8, 1), dark: (0x0A0A0A, 1), oled: (0x0A0A0A, 1))
+    /// A key's face and the 1 pt lip under it.
+    static let keyFace = color("keyFace", light: (0xF6F5F2, 1), dark: (0x222222, 1), oled: (0x111111, 1))
+    static let keyFaceDown = color("keyFaceDown", light: (0xE4E3DE, 1), dark: (0x1A1A1A, 1), oled: (0x0A0A0A, 1))
+    static let keyRim = color("keyRim", light: (0xCFCDC7, 1), dark: (0x333333, 1))
+    static let keyLip = color("keyLip", light: (0xBDBBB5, 1), dark: (0x000000, 1))
+    /// Inverted plate: black on the light unit, bone on the black one.
+    static let plate = color("plate", light: (0x1A1A1A, 1), dark: (0xE9E8E4, 1))
+    static let plateInk = color("plateInk", light: (0xF6F5F2, 1), dark: (0x151515, 1))
+    static let plateDim = color("plateDim", light: (0xA3A29D, 1), dark: (0x5C5B57, 1))
+    static let plateLip = color("plateLip", light: (0x000000, 1), dark: (0xA3A29D, 1))
+    /// LCD readout. Always dark.
+    static let display = color("display", light: (0x121212, 1), dark: (0x050505, 1))
+    static let displayInk = color("displayInk", light: (0xEDEDED, 1), dark: (0xEDEDED, 1))
+    static let displayDim = color("displayDim", light: (0x8C8C8C, 1), dark: (0x8C8C8C, 1))
+    static let displayOff = color("displayOff", light: (0x2A2A2A, 1), dark: (0x222222, 1))
+    static let led = color("led", light: (0x2DB84C, 1), dark: (0x2DB84C, 1))
+    static let ledOff = color("ledOff", light: (0xB5B3AD, 1), dark: (0x3A3A3A, 1))
+    static let screw = color("screw", light: (0xB5B3AD, 1), dark: (0x3A3A3A, 1))
+    /// The logo's apex dot.
+    static let beacon = color("beacon", light: (0xD71921, 1), dark: (0xFF3B30, 1))
 
     static var accent: Color { Theme.accent }
     static var accentWash: Color { Theme.accent.opacity(0.24) }
+    /// Ink on an accent fill: near-black on signal orange, white otherwise.
+    static var onAccent: Color { Theme.onAccent }
 
     // MARK: Motion
     //
@@ -439,7 +468,7 @@ private struct HyButtonBody: View {
 
     private var foreground: Color {
         switch kind {
-        case .fill: .white
+        case .fill: Hy.onAccent
         case .destructive: Hy.bad
         case .tint: Hy.text
         case .plain: hovering ? Hy.text : Hy.text2
@@ -532,5 +561,189 @@ extension View {
     /// 11 / 16 semibold label: "You", group names, panel headings.
     func hyLabel() -> some View {
         font(.system(size: Hy.TypeScale.caption, weight: .semibold)).foregroundStyle(Hy.text3)
+    }
+}
+
+// MARK: - Field Unit parts
+//
+// The Teenage Engineering language shared with the iOS companion: flat keys
+// with a 1 pt rim and lip that sink 1 pt when pressed, mono silkscreen
+// labels, LEDs, an LCD readout and the dotted beacon logo.
+
+/// Silkscreen label: mono caps printed on the chassis.
+struct FieldPrint: View {
+    let text: String
+    var color: Color = Hy.text3
+    var size: CGFloat = 10
+
+    var body: some View {
+        Text(text.uppercased())
+            .font(.system(size: size, weight: .medium, design: .monospaced))
+            .tracking(0.8)
+            .foregroundStyle(color)
+            .lineLimit(1)
+    }
+}
+
+/// Indicator LED. A lit one glows a little, like the real part.
+struct FieldLED: View {
+    var color: Color = Hy.led
+    var lit = true
+    var size: CGFloat = 6
+
+    var body: some View {
+        Circle()
+            .fill(lit ? color : Hy.ledOff)
+            .frame(width: size, height: size)
+            .accessibilityHidden(true)
+    }
+}
+
+/// Segments with a lit block sweeping while work runs.
+/// ponytail: indeterminate on purpose, the agent reports no step count.
+struct FieldScanner: View {
+    var segments = 7
+    var height: CGFloat = 8
+    var lit: Color = Hy.accent
+    var off: Color = Hy.track
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var activeState
+
+    var body: some View {
+        let animates = !reduceMotion && activeState != .inactive
+        TimelineView(.animation(minimumInterval: 0.16, paused: !animates)) { timeline in
+            let tick = animates ? Int(timeline.date.timeIntervalSinceReferenceDate / 0.16) : 2
+            let span = segments * 2 - 2
+            let head = tick % span < segments ? tick % span : span - tick % span
+            HStack(spacing: 3) {
+                ForEach(0..<segments, id: \.self) { index in
+                    let distance = abs(index - head)
+                    Rectangle()
+                        .fill(distance == 0 ? lit : (distance == 1 ? lit.opacity(0.45) : off))
+                        .frame(height: height)
+                }
+            }
+        }
+        .accessibilityHidden(true)
+    }
+}
+
+/// The flat TE key. `key` is the moulded face, `signal` the orange primary,
+/// `plate` the inverted latched/selected face.
+struct FieldKeyStyle: ButtonStyle {
+    enum Tone { case key, signal, plate }
+    var tone: Tone = .key
+    var radius: CGFloat = 8
+
+    func makeBody(configuration: Configuration) -> some View {
+        FieldKeyBody(configuration: configuration, tone: tone, radius: radius)
+    }
+}
+
+private struct FieldKeyBody: View {
+    let configuration: ButtonStyleConfiguration
+    let tone: FieldKeyStyle.Tone
+    let radius: CGFloat
+    @State private var hovering = false
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        let down = configuration.isPressed && isEnabled && !reduceMotion
+        configuration.label
+            .foregroundStyle(ink)
+            .offset(y: down ? 1 : 0)
+            .background {
+                shape.fill(lip)
+                    .offset(y: 1)
+                    .overlay {
+                        shape.fill(face)
+                            .overlay { if hovering && isEnabled { shape.fill(Hy.hover) } }
+                            .overlay {
+                                if tone == .key {
+                                    shape.strokeBorder(Hy.keyRim, lineWidth: contrast == .increased ? 1.5 : 1)
+                                }
+                            }
+                            .offset(y: down ? 1 : 0)
+                    }
+            }
+            .contentShape(shape)
+            .opacity(isEnabled ? 1 : 0.4)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.08), value: configuration.isPressed)
+            .onHover { hovering = $0 }
+    }
+
+    private var face: Color {
+        switch tone {
+        case .key: configuration.isPressed ? Hy.keyFaceDown : Hy.keyFace
+        case .signal: Hy.accent
+        case .plate: Hy.plate
+        }
+    }
+
+    private var lip: Color {
+        switch tone {
+        case .key: Hy.keyLip
+        case .signal: Color.black.opacity(0.35)
+        case .plate: Hy.plateLip
+        }
+    }
+
+    private var ink: Color {
+        switch tone {
+        case .key: Hy.text
+        case .signal: Hy.onAccent
+        case .plate: Hy.plateInk
+        }
+    }
+}
+
+/// The dotted beacon from the Vamp app icon, with its red apex dot.
+struct FieldBeacon: View {
+    var ink: Color = Hy.text
+    var size: CGFloat = 24
+
+    private static let rows: [(Int, [Int])] = [
+        (1, [4, 5, 6]), (2, Array(3...7)), (3, Array(2...8)),
+        (4, Array(1...9)), (5, [2, 5, 8]), (6, [2, 5, 8]),
+        (7, [2, 5, 8]), (8, Array(1...9)), (9, Array(0...10)),
+    ]
+
+    var body: some View {
+        Canvas { context, bounds in
+            let step = bounds.width / 11
+            let diameter = step * 0.64
+            for (row, columns) in Self.rows {
+                for column in columns {
+                    let x = (CGFloat(column) + 0.5) * step, y = (CGFloat(row) + 0.6) * step
+                    context.fill(Path(ellipseIn: CGRect(x: x - diameter / 2, y: y - diameter / 2,
+                                                        width: diameter, height: diameter)),
+                                 with: .color(ink))
+                }
+            }
+        }
+        .overlay(alignment: .top) {
+            let dot = max(2.2, size * 0.088)
+            Circle().fill(Hy.beacon).frame(width: dot, height: dot).offset(y: -dot * 0.42)
+        }
+        .frame(width: size, height: size)
+        .accessibilityHidden(true)
+    }
+}
+
+/// The app icon in miniature: dotted beacon on its dark tile.
+struct FieldLogoTile: View {
+    var size: CGFloat = 32
+
+    var body: some View {
+        RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+            .fill(Color(hex: 0x1C1D20))
+            .overlay(RoundedRectangle(cornerRadius: size * 0.24, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.08), lineWidth: 1))
+            .frame(width: size, height: size)
+            .overlay { FieldBeacon(ink: Color(white: 0.95), size: size * 0.66) }
+            .accessibilityHidden(true)
     }
 }

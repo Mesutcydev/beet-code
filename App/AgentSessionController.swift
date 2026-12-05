@@ -404,7 +404,7 @@ final class AgentSessionController: ObservableObject {
         // Continuation seed: an explicit seed wins; otherwise the persisted
         // record for the ACTIVE session is resumed so restored and continued
         // sessions keep their history and checkpoints.
-        let persistenceScope = projectWorkspace?.path ?? ""
+        let persistenceScope = Self.sessionScope(projectPath: projectWorkspace?.path, chatOnly: chatOnly)
         let continuationSeed = seed ?? Self.persistedSeed(
             sessionID: activeSessionID,
             workspacePath: persistenceScope)
@@ -456,6 +456,11 @@ final class AgentSessionController: ObservableObject {
         let constrainedLocalModel = Self.isConstrainedLocalModel(
             engine: engine,
             modelID: activeModelIDHandler())
+        // Any local engine on a machine under 24 GB gets the compact tool list,
+        // fixed for the whole session. This does not need a catalog entry, so
+        // the GGUF server is covered too.
+        let compactLocalTools = !chatOnly && !qwenTextOnly
+            && (constrainedLocalModel || Self.isLocalEngineOnConstrainedMac(engine: engine))
         let trusted = !chatOnly && WorkspaceTrust.isTrusted(workspace)
         if !chatOnly && WorkspaceTrust.needsConsent(workspace) {
             workspaceTrustNeeded = true
@@ -468,8 +473,8 @@ final class AgentSessionController: ObservableObject {
         if !chatOnly {
             let mcpResult = await mcpRegistry.start(
                 workspaceRoot: workspace,
-                includeOpenCode: trusted && !constrainedLocalModel,
-                includeWorkspace: trusted && !constrainedLocalModel)
+                includeOpenCode: trusted && !compactLocalTools,
+                includeWorkspace: trusted && !compactLocalTools)
             guard isRunning, !Task.isCancelled else {
                 isRunning = false
                 return
@@ -488,7 +493,7 @@ final class AgentSessionController: ObservableObject {
                 computerControlEnabled: effectiveComputerControl,
                 chatOnly: true,
                 botRun: isBotRun)
-            : constrainedLocalModel
+            : compactLocalTools
             ? Self.constrainedLocalTools
             : Self.sessionTools(
                 computerControlEnabled: effectiveComputerControl,
@@ -610,6 +615,7 @@ final class AgentSessionController: ObservableObject {
                 allowAskUser: !chatOnly,
                 leanPrompt: constrainedLocalModel,
                 chatOnly: chatOnly,
+                pinnedToolRegistry: compactLocalTools,
                 typeSafeContentScreening: !chatOnly && settings.typeSafeContentScreening,
                 typeSafeCommandEscalation: !chatOnly && settings.typeSafeCommandEscalation),
             modelID: activeModelIDHandler(),
@@ -1673,14 +1679,18 @@ final class AgentSessionController: ObservableObject {
                 _ = try? await WorkspaceIntelligence(workspaceRoot: url).update()
             }
         }
-        guard restoreLatest else { return }
+        guard restoreLatest else {
+            primeLocalPromptCache()
+            return
+        }
         if let sessionID,
            let record = SessionStore.shared.load(id: sessionID),
            record.workspacePath == url.path {
             _ = restore(record)
-        } else if let latest = SessionStore.shared.loadAll()
-            .first(where: { $0.workspacePath == url.path }) {
+        } else if let latest = await Self.latestSession(in: url.path) {
             _ = restore(latest)
+        } else {
+            primeLocalPromptCache()
         }
     }
 
@@ -1704,6 +1714,7 @@ final class AgentSessionController: ObservableObject {
     /// and the next send begins a brand-new session record — no continuation
     /// seed, and the app no longer points at the old session on relaunch.
     func newSession() {
+        primeLocalPromptCache()
         startTask?.cancel()
         startTask = nil
         let oldLoop = loop
@@ -1957,6 +1968,7 @@ final class AgentSessionController: ObservableObject {
     /// for continuation (the next send seeds the loop with this record).
     func restore(_ record: SessionRecord) -> Bool {
         guard SessionStore.shared.validateWorkspaceBinding(record) else { return false }
+        primeLocalPromptCache()
         // Cancel the actual loop, not just its consumer: a tool mid-flight
         // must not keep writing into a workspace we are leaving.
         startTask?.cancel()
@@ -2606,6 +2618,24 @@ final class AgentSessionController: ObservableObject {
                     kind: .notice("This conversation is still in memory but is not saved yet: \(reason)")))
             diagnostics.record(.session, "Conversation save failed", detail: reason, level: .error)
 
+        case .modelStatus(let status):
+            let text: String
+            switch status {
+            case .slow(let seconds, let freeGB):
+                text = "The local model has produced no output for \(seconds) s. "
+                    + "Large local models read their weights from the SSD while memory is tight, "
+                    + "so the first reply can take a minute."
+                    + (freeGB.map { $0 < 4 ? String(format: " Free memory is %.1f GB; closing heavy apps or builds speeds it up.", $0) : "" } ?? "")
+            case .stalled(let seconds):
+                text = "Still no output after \(seconds) s. The app keeps waiting; if nothing arrives "
+                    + "it restarts the local model and retries this turn once."
+            case .recovering:
+                text = "The local model stopped responding. Restarting it and retrying this turn."
+            }
+            transcript.append(TranscriptItem(id: UUID(), kind: .notice(text)))
+            diagnostics.record(.session, "Local model slow or stalled",
+                               detail: text, level: .warning)
+
         case .protocolError(let message):
             let rendered = "Tool protocol error: \(message)"
             // Protocol repair observations are internal control flow. A model
@@ -2922,6 +2952,69 @@ final class AgentSessionController: ObservableObject {
         min(configured, 2_048)
     }
 
+    /// Session-open priming for compact local sessions. Builds the lean system
+    /// prompt the first turn will send (same tools and budget, no repo index or
+    /// memory) and pre-fills the server's prompt cache with it, so that turn
+    /// prefills only the user's message. Does nothing without a project open or
+    /// on a model that is not compact.
+    private func primeLocalPromptCache() {
+        guard let workspace = workspaceURL,
+              let primer = engine as? any SystemPrefixPriming
+        else { return }
+        let modelID = activeModelIDHandler()
+        guard modelID != QwenStreamArtifact.modelID,
+              Self.isConstrainedLocalModel(engine: engine, modelID: modelID)
+                || Self.isLocalEngineOnConstrainedMac(engine: engine)
+        else { return }
+        let scope = Workspace(root: workspace)
+        let budget = Self.constrainedLocalTokenBudget(
+            min(settings.maxTokensPerTurn, maxTokensHandler() ?? settings.maxTokensPerTurn))
+        let policy = ProjectPolicy.load(workspaceRoot: workspace)
+        let loop = AgentLoop(
+            engine: engine,
+            workspace: scope,
+            tools: Self.constrainedLocalTools,
+            permissions: PermissionGate(
+                autoApproveEdits: false,
+                autoApproveCommands: false,
+                fullAccess: false,
+                workspace: scope,
+                guestShell: false,
+                overrides: ApprovalOverrides()),
+            configuration: AgentLoop.Configuration(
+                maxTokensPerTurn: budget,
+                contextWindowTokens: min(contextWindowHandler() ?? 32_768, 16_384),
+                memoryMode: .off,
+                outputStyle: policy?.outputStyle ?? settings.outputStyle,
+                intelligenceContext: false,
+                allowSubagents: false,
+                allowAskUser: true,
+                leanPrompt: true,
+                pinnedToolRegistry: true),
+            modelID: modelID,
+            sessionID: UUID(),
+            seedRecord: nil,
+            repoIndex: nil,
+            memory: nil,
+            taskHint: "",
+            linuxContainer: nil,
+            browserSession: nil,
+            typeSafe: nil)
+        Task {
+            // AgentLoop is an actor: its prompt is read asynchronously.
+            let system = await loop.systemPrompt
+            await primer.primeSystemPrefix(system, maxTokens: budget)
+        }
+    }
+
+    /// A local engine on a Mac under 24 GB of RAM, whether or not the model is
+    /// in the catalog. Such sessions use `constrainedLocalTools` for the whole
+    /// session.
+    private static func isLocalEngineOnConstrainedMac(engine: any LLMEngine) -> Bool {
+        guard let router = engine as? EngineRouter, router.source == .localMLX else { return false }
+        return MemoryAdvisor.physicalMemory < 24 * 1024 * 1024 * 1024
+    }
+
     private static func isConstrainedLocalModel(
         engine: any LLMEngine,
         modelID: String
@@ -2942,6 +3035,25 @@ final class AgentSessionController: ObservableObject {
     /// Turns attachments into part of the user message: files are quoted
     /// (bounded), images are described through the active vision-capable
     /// provider and their descriptions attached.
+    /// The `workspacePath` a turn's record is stored under. A chat-only turn
+    /// stores "" even when a project folder is open (the Qwen streaming path
+    /// forces chat-only), so the follow-up lookup must use this same rule or
+    /// it misses its own record and overwrites the saved chat.
+    nonisolated static func sessionScope(projectPath: String?, chatOnly: Bool) -> String {
+        chatOnly ? "" : (projectPath ?? "")
+    }
+
+    /// The newest saved session bound to `path`. The lookup runs on the summary
+    /// index off the main actor, so only the winning record is decoded.
+    nonisolated static func latestSession(in path: String) async -> SessionRecord? {
+        await Task.detached(priority: .utility) {
+            SessionStore.shared.summaries()
+                .filter { $0.workspacePath == path }
+                .max { $0.updatedAt < $1.updatedAt }
+                .flatMap { SessionStore.shared.load(id: $0.id) }
+        }.value
+    }
+
     /// Loads the persisted record for a session, but only when it still binds
     /// to the given workspace — a stale session must never be resumed.
     private static func persistedSeed(sessionID: UUID?, workspacePath: String) -> SessionRecord? {

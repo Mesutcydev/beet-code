@@ -177,7 +177,7 @@ struct BeetCodeApp: App {
                 // Palette / typeface / text size live in Theme globals that
                 // SwiftUI cannot observe, so mirroring them from a `.task`
                 // would land a frame late and never force a redraw.
-                .modifier(ThemeSync(palette: DesignPreviewScreen.fromLaunchArguments() == nil ? settings.accentPalette : .system,
+                .modifier(ThemeSync(palette: DesignPreviewScreen.fromLaunchArguments() == nil ? settings.accentPalette : .signal,
                                     appearance: AppAppearance.resolved(saved: settings.appearance,
                                                                        override: DesignPreview.appearanceOverride),
                                     typeface: settings.typeface,

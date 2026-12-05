@@ -33,7 +33,8 @@ enum Theme {
     // pair for the active appearance on every draw.
     private static func paletteColor(
         light: KeyPath<AccentPalette.Hexes, UInt32>,
-        dark: KeyPath<AccentPalette.Hexes, UInt32>
+        dark: KeyPath<AccentPalette.Hexes, UInt32>,
+        foreground: Bool = false
     ) -> Color {
         Color(nsColor: NSColor(name: nil) { appearance in
             let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
@@ -46,7 +47,10 @@ enum Theme {
                 return wantsBright && isDark ? (base.blended(withFraction: 0.25, of: .white) ?? base) : base
             }
             let hexes = currentPalette.hexes
-            let hex = isDark ? hexes[keyPath: dark] : hexes[keyPath: light]
+            // A dark-ink palette's light fill is too pale to read as text;
+            // foreground use takes its bright (deeper) light step instead.
+            let lightPath = foreground && currentPalette.carriesDarkInk ? \AccentPalette.Hexes.brightLight : light
+            let hex = isDark ? hexes[keyPath: dark] : hexes[keyPath: lightPath]
             return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
                            green:   CGFloat((hex >> 8) & 0xFF) / 255,
                            blue:    CGFloat(hex & 0xFF) / 255,
@@ -69,11 +73,11 @@ enum Theme {
     static let secondaryOnSilver = Hy.text2
     static let placeholderOnSilver = Hy.text3
     static var controlInsert: Color { accent }
-    static let textOnControlInsert = Color.white
+    static var textOnControlInsert: Color { onAccent }
     static let structuralDivider = Hy.line2
     static var bg: Color { Hy.bg }
     static var surface: Color { _ = currentAppearance; return Hy.raise }
-    static var surfaceInset: Color { Color.dynamic(light: 0xF2F2F5, dark: 0x161618, oled: 0x0A0A0A) }
+    static var surfaceInset: Color { Color.dynamic(light: 0xE0DFDA, dark: 0x0A0A0A, oled: 0x0A0A0A) }
     static let hairline = Hy.line2
     static let composerStroke = Hy.line2
     static let sidebarWash = Color.clear
@@ -112,7 +116,15 @@ enum Theme {
     /// (white text sits on it), which pins its dark value low enough to fail
     /// AA when it is used the other way round. This keeps the light value and
     /// lifts the dark one to the bright step: 5.2–5.9:1 instead of 3.3–3.8:1.
-    static var accentText: Color { paletteColor(light: \.accentLight, dark: \.brightDark) }
+    static var accentText: Color { paletteColor(light: \.accentLight, dark: \.brightDark, foreground: true) }
+    /// Ink for text and glyphs ON an accent fill. Read at draw time.
+    static var onAccent: Color {
+        Color(nsColor: NSColor(name: nil) { _ in
+            currentPalette.carriesDarkInk
+                ? NSColor(srgbRed: 0x15 / 255, green: 0x15 / 255, blue: 0x15 / 255, alpha: 1)
+                : .white
+        })
+    }
     static var accentSoft: Color { accent.opacity(0.14) }
 
     static let success = positive
@@ -492,7 +504,7 @@ enum LFButtonTone {
     var foreground: Color {
         switch self {
         case .secondary: Instrument.ink
-        case .primary: .white
+        case .primary: Theme.onAccent
         case .destructive: Theme.negative
         }
     }
@@ -550,7 +562,7 @@ struct LFCapsuleButtonStyle: ButtonStyle {
 
     private var foreground: Color {
         switch tone {
-        case .primary: Color.white
+        case .primary: Theme.onAccent
         case .destructive: Theme.negative
         default: Theme.textPrimary
         }
@@ -569,7 +581,7 @@ struct LFIconButtonStyle: ButtonStyle {
         let down = configuration.isPressed
         return configuration.label
             .foregroundStyle(isEnabled
-                             ? (tone == .primary ? Color.white : Instrument.ink)
+                             ? (tone == .primary ? Theme.onAccent : Instrument.ink)
                              : Instrument.inkSecondary)
             .frame(width: size, height: size)
             .environment(\.instrumentPressed, down)

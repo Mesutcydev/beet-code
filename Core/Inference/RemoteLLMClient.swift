@@ -597,13 +597,19 @@ enum RemoteLLMClient {
         thoughtSignatureLock.unlock()
     }
 
+    /// A local llama-server sends no bytes while it prefills a large prompt
+    /// (minutes on a 16 GB Mac). The 90–120 s limits would kill that prefill and
+    /// the agent would replay it from the start, so local engines opt into this.
+    static let longPrefillTimeout: TimeInterval = 900
+
     /// Executes a streaming request with: one bounded retry on 429/503
     /// (honoring Retry-After, capped at 8s), byte-level SSE consumption
     /// with an inactivity watchdog, and UTF-8-safe decoding.
     private static func runStreamingRequest(
         makeRequest: @escaping @Sendable () throws -> URLRequest,
         continuation: AsyncThrowingStream<String, Error>.Continuation,
-        onUsage: (@Sendable (UsageInfo) -> Void)?
+        onUsage: (@Sendable (UsageInfo) -> Void)?,
+        inactivityTimeout: TimeInterval = 90
     ) {
         let task = Task {
             var attempt = 0
@@ -617,6 +623,7 @@ enum RemoteLLMClient {
                     if http.statusCode == 200 {
                         try await Self.consumeSSE(
                             bytes: bytes,
+                            inactivityTimeout: inactivityTimeout,
                             onText: { continuation.yield($0) },
                             onUsage: onUsage)
                         continuation.finish()
@@ -733,6 +740,7 @@ enum RemoteLLMClient {
         cachePrompt: Bool? = nil,
         tools: [NativeToolSpec] = [],
         headers: [String: String] = [:],
+        slowPrefill: Bool = false,
         onUsage: (@Sendable (UsageInfo) -> Void)? = nil
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream<String, Error>(bufferingPolicy: .unbounded) { continuation in
@@ -744,7 +752,7 @@ enum RemoteLLMClient {
                         maxTokens: maxTokens, reasoningEffort: reasoningEffort,
                         cachePrompt: cachePrompt,
                         includeStreamOptions: true,
-                        tools: tools, headers: headers, onUsage: onUsage)
+                        tools: tools, headers: headers, slowPrefill: slowPrefill, onUsage: onUsage)
                     for try await chunk in first {
                         if Task.isCancelled { throw RemoteLLMError.cancelled }
                         continuation.yield(chunk)
@@ -758,7 +766,7 @@ enum RemoteLLMClient {
                             maxTokens: maxTokens, reasoningEffort: reasoningEffort,
                             cachePrompt: cachePrompt,
                             includeStreamOptions: false,
-                            tools: tools, headers: headers, onUsage: onUsage)
+                            tools: tools, headers: headers, slowPrefill: slowPrefill, onUsage: onUsage)
                         for try await chunk in retry {
                             if Task.isCancelled { throw RemoteLLMError.cancelled }
                             continuation.yield(chunk)
@@ -773,7 +781,7 @@ enum RemoteLLMClient {
                                 maxTokens: maxTokens, reasoningEffort: reasoningEffort,
                                 cachePrompt: cachePrompt,
                                 includeStreamOptions: false,
-                                tools: [], headers: headers, onUsage: onUsage)
+                                tools: [], headers: headers, slowPrefill: slowPrefill, onUsage: onUsage)
                             for try await chunk in plain {
                                 if Task.isCancelled { throw RemoteLLMError.cancelled }
                                 continuation.yield(chunk)
@@ -808,6 +816,7 @@ enum RemoteLLMClient {
         includeStreamOptions: Bool,
         tools: [NativeToolSpec] = [],
         headers: [String: String] = [:],
+        slowPrefill: Bool = false,
         onUsage: (@Sendable (UsageInfo) -> Void)?
     ) -> AsyncThrowingStream<String, Error> {
         AsyncThrowingStream<String, Error>(bufferingPolicy: .unbounded) { continuation in
@@ -838,7 +847,7 @@ enum RemoteLLMClient {
                 }
                 request.setValue("application/json", forHTTPHeaderField: "Content-Type")
                 request.setValue(userAgent, forHTTPHeaderField: "User-Agent")
-                request.timeoutInterval = 120
+                request.timeoutInterval = slowPrefill ? longPrefillTimeout : 120
                 // OpenRouter wants its app identity header for free-tier usage.
                 if provider == .openRouter {
                     request.setValue("Vamp Assistant", forHTTPHeaderField: "HTTP-Referer")
@@ -846,7 +855,8 @@ enum RemoteLLMClient {
                 }
                 request.httpBody = try RemoteLLMClient.requestEncoder().encode(body)
                 return request
-            }, continuation: continuation, onUsage: onUsage)
+            }, continuation: continuation, onUsage: onUsage,
+            inactivityTimeout: slowPrefill ? longPrefillTimeout : 90)
         }
     }
 

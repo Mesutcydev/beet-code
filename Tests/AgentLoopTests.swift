@@ -46,7 +46,8 @@ final class AgentLoopTests: XCTestCase {
         config: AgentLoop.Configuration = AgentLoop.Configuration(),
         autoApproveEdits: Bool = false,
         autoApproveCommands: Bool = false,
-        taskHint: String = ""
+        taskHint: String = "",
+        seed: SessionRecord? = nil
     ) -> AgentLoop {
         let permissions = PermissionGate(
             autoApproveEdits: autoApproveEdits,
@@ -66,6 +67,7 @@ final class AgentLoopTests: XCTestCase {
             ],
             permissions: permissions,
             configuration: config,
+            seedRecord: seed,
             taskHint: taskHint)
     }
 
@@ -280,6 +282,52 @@ final class AgentLoopTests: XCTestCase {
         XCTAssertTrue(history[1][0].content.contains(callText), "assistant turn must carry the raw tool call")
         XCTAssertEqual(history[1][1].role, .tool)
         XCTAssertTrue(history[1][1].content.contains("content"))
+    }
+
+    // MARK: Continuation memory
+
+    /// Regression: a second turn in a saved chat must send the earlier user
+    /// and assistant messages to the model. The engine is reset at the start
+    /// of every run, so the first generation must carry the rebuilt context.
+    func testContinuedRunSendsPriorTurnsToModel() async throws {
+        let now = Date()
+        let seed = SessionRecord(
+            id: UUID(), title: "Chat", createdAt: now, updatedAt: now,
+            workspacePath: "", modelID: "qwen",
+            messages: [
+                SessionMessage(role: .user, content: "create an html page with a heading", toolName: nil, timestamp: now),
+                SessionMessage(role: .assistant, content: "<h1>Hello</h1>", toolName: nil, timestamp: now),
+            ],
+            checkpoints: [])
+        var config = AgentLoop.Configuration()
+        config.persistSessions = false
+        engine.enqueue(texts: ["Opened it in the app browser."])
+        let loop = makeLoop(config: config, seed: seed)
+        _ = await runToCompletion(loop, message: "open it in the app browser")
+
+        let first = try XCTUnwrap(engine.turnHistory.first)
+        XCTAssertEqual(first.map(\.role), [.system, .user, .assistant, .user])
+        XCTAssertTrue(first[1].content.contains("create an html page"))
+        XCTAssertTrue(first[2].content.contains("<h1>Hello</h1>"))
+        XCTAssertTrue(first[3].content.contains("open it in the app browser"))
+    }
+
+    /// Regression: a chat-only turn inside an open project (Qwen streaming is
+    /// forced chat-only) must store the scope its follow-up looks up. Before
+    /// the fix the follow-up searched under the project path, missed the
+    /// record, and overwrote the saved chat with the new message alone.
+    func testChatOnlyTurnInsideProjectStoresTheScopeFollowUpsLookUp() async throws {
+        var config = AgentLoop.Configuration()
+        config.persistSessions = false
+        config.chatOnly = true
+        engine.enqueue(texts: ["Done."])
+        let loop = makeLoop(config: config)
+        _ = await runToCompletion(loop, message: "create an html page")
+
+        let projectPath = workspace!.workspace.root.path
+        let stored = await loop.sessionRecord.workspacePath
+        XCTAssertEqual(stored, AgentSessionController.sessionScope(projectPath: projectPath, chatOnly: true))
+        XCTAssertEqual(AgentSessionController.sessionScope(projectPath: projectPath, chatOnly: false), projectPath)
     }
 
     // MARK: Approvals and checkpoints
@@ -1157,5 +1205,72 @@ final class AgentLoopTests: XCTestCase {
             .completed("Recovered after trimming the request."))
         XCTAssertEqual(engine.streamCallCount, 2)
         XCTAssertGreaterThanOrEqual(engine.resetCallCount, 2)
+    }
+
+    func testPinnedToolRegistryAdvertisesTheSameToolsForEveryMessage() {
+        var pinned = AgentLoop.Configuration()
+        pinned.pinnedToolRegistry = true
+        _ = makeLoop(config: pinned, taskHint: "Read value.swift")
+        let firstMessageTools = engine.configuredNativeToolNames
+        _ = makeLoop(config: pinned, taskHint: "Fix the project and run tests")
+        XCTAssertEqual(engine.configuredNativeToolNames, firstMessageTools,
+                       "a local server's prefix cache needs the same tool block every turn")
+
+        // Control: without the pin, the same two messages narrow to different tools.
+        _ = makeLoop(taskHint: "Read value.swift")
+        let narrowedForFirst = engine.configuredNativeToolNames
+        _ = makeLoop(taskHint: "Fix the project and run tests")
+        XCTAssertNotEqual(engine.configuredNativeToolNames, narrowedForFirst)
+    }
+
+    func testPinnedSystemPromptIsIdenticalAcrossMessages() async {
+        // The session-open primer and every real turn must send the same system
+        // prompt, or the server's prefix cache never matches.
+        var pinned = AgentLoop.Configuration()
+        pinned.pinnedToolRegistry = true
+        pinned.leanPrompt = true
+        let first = await makeLoop(config: pinned, taskHint: "Read value.swift").systemPrompt
+        let second = await makeLoop(config: pinned, taskHint: "Fix the project and run tests").systemPrompt
+        XCTAssertEqual(first, second)
+    }
+
+    func testStalledLocalModelRestartsAndReplaysTurnOnce() async throws {
+        engine.recoverable = true
+        engine.enqueue(.failure(RemoteLLMError.transport("stream stalled — no data for 90s")))
+        engine.enqueue(texts: ["Recovered answer."])
+        let loop = makeLoop()
+        let collector = await runToCompletion(loop)
+
+        XCTAssertEqual(collector.finish, .completed("Recovered answer."))
+        XCTAssertEqual(engine.recoveryCallCount, 1)
+        XCTAssertEqual(engine.streamCallCount, 2)
+        XCTAssertTrue(collector.all.contains(.modelStatus(.recovering)),
+                      "the user must see that the model was restarted")
+        // A restarted engine has no transcript: the replay carries the history.
+        XCTAssertGreaterThanOrEqual(engine.turnHistory[1].count, engine.turnHistory[0].count)
+    }
+
+    func testStalledLocalModelThatCannotRestartFailsWithoutRetrying() async throws {
+        engine.recoverable = false
+        engine.enqueue(.failure(RemoteLLMError.transport("stream stalled — no data for 90s")))
+        let loop = makeLoop()
+        let collector = await runToCompletion(loop)
+
+        XCTAssertEqual(collector.finish?.isFailure, true)
+        XCTAssertEqual(engine.streamCallCount, 1)
+        XCTAssertFalse(collector.all.contains(.modelStatus(.recovering)))
+    }
+
+    func testLocalStallClassificationCoversDeadServersOnly() {
+        XCTAssertTrue(AgentLoop.isLocalStall(
+            RemoteLLMError.transport("stream stalled — no data for 90s")))
+        XCTAssertTrue(AgentLoop.isLocalStall(URLError(.timedOut)))
+        XCTAssertTrue(AgentLoop.isLocalStall(URLError(.networkConnectionLost)))
+        XCTAssertFalse(AgentLoop.isLocalStall(RemoteLLMError.badStatus(401, "unauthorized")))
+        XCTAssertFalse(AgentLoop.isLocalStall(URLError(.cancelled)))
+    }
+
+    func testMemoryProbeReportsAvailableGigabytes() {
+        XCTAssertGreaterThan(SystemMemory.availableGB() ?? 0, 0)
     }
 }

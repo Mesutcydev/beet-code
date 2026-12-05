@@ -279,6 +279,7 @@
 		781C42B84ED0B92BCA6D3257 /* SettingsKnownProviderRow.swift in Sources */ = {isa = PBXBuildFile; fileRef = 11FC9325546E8FCA0AE2D412 /* SettingsKnownProviderRow.swift */; };
 		783FA24B2ECEF75A8F29402D /* AgentWorktreeTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = D2DBFD8C3B188F66B9BF53D3 /* AgentWorktreeTests.swift */; };
 		7911A88CE10C6826551367E7 /* DiffEngine.swift in Sources */ = {isa = PBXBuildFile; fileRef = 2DAF07C4568371AD71B567B9 /* DiffEngine.swift */; };
+		7A3488D621D1F164EEDA96E2 /* LocalModelHealth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89E7D5F7B2FD3C4211D32FB6 /* LocalModelHealth.swift */; };
 		7A596BCDBD66E1AC461BE3E4 /* QwenStreamingRealBenchmarkTests.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1E4F09036F30913AFA3AF945 /* QwenStreamingRealBenchmarkTests.swift */; };
 		7AD980C916E6FB96A6F56F22 /* ParsedFile.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1B485EAF9311D2A7D03E312D /* ParsedFile.swift */; };
 		7BC9DE1DDD41A9BAE50EC3A9 /* PermissionGate.swift in Sources */ = {isa = PBXBuildFile; fileRef = F9A91AD09E77D66843F2DFCE /* PermissionGate.swift */; };
@@ -492,6 +493,7 @@
 		D763168EB674AC4C5EE158CD /* BeetCodeApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = B558A97BE3FAF333E85DEAA4 /* BeetCodeApp.swift */; };
 		D80CD158A1F36DEA06D08413 /* ContextCompactor.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7F9C1C651D62B2479551BC80 /* ContextCompactor.swift */; };
 		D866363F52465E02F0AD1644 /* RemoteModelPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8E5C1F4DFA999CFC4F38C781 /* RemoteModelPicker.swift */; };
+		D93FD79076DC07FA7872B2E6 /* LocalModelHealth.swift in Sources */ = {isa = PBXBuildFile; fileRef = 89E7D5F7B2FD3C4211D32FB6 /* LocalModelHealth.swift */; };
 		DA5B4CA818E8B5BCE8AFB1DA /* RemoteMacScreenCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = 43D5401B52DB6D2A5E74C16C /* RemoteMacScreenCapture.swift */; };
 		DB453F75D8119C3F2B37F737 /* SettingsGeneralTab.swift in Sources */ = {isa = PBXBuildFile; fileRef = FC1788366F68C3DFC8B7FE1F /* SettingsGeneralTab.swift */; };
 		DBEEB75B872D8A736A2EBD20 /* ProjectInstructions.swift in Sources */ = {isa = PBXBuildFile; fileRef = 31DFB00DF727B43CD782572C /* ProjectInstructions.swift */; };
@@ -812,6 +814,7 @@
 		88374DF483EA72584B134787 /* RemoteLLMEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteLLMEngine.swift; sourceTree = "<group>"; };
 		88D5C17EE15B0A18936500BA /* QwenStreamQ218AttentionStrategyTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = QwenStreamQ218AttentionStrategyTests.swift; sourceTree = "<group>"; };
 		88E9DBB5B9D17F8413EA748D /* LegacyMigrationTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LegacyMigrationTests.swift; sourceTree = "<group>"; };
+		89E7D5F7B2FD3C4211D32FB6 /* LocalModelHealth.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalModelHealth.swift; sourceTree = "<group>"; };
 		8ADC8786B5468F2B1B637109 /* RemoteWorkspaceCatalogTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RemoteWorkspaceCatalogTests.swift; sourceTree = "<group>"; };
 		8B1E3EE5D05479F2A86CA1FF /* LLMEngine.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LLMEngine.swift; sourceTree = "<group>"; };
 		8CB5D69619466776AF200242 /* SmartDownloaderTests.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SmartDownloaderTests.swift; sourceTree = "<group>"; };
@@ -1050,6 +1053,7 @@
 				7A981EF47F6004EC4FFFC582 /* KnownRemoteProvider.swift */,
 				8B1E3EE5D05479F2A86CA1FF /* LLMEngine.swift */,
 				63C6C78B3CA725892D937F8B /* LLMProvider.swift */,
+				89E7D5F7B2FD3C4211D32FB6 /* LocalModelHealth.swift */,
 				D383548DC1B2D62C38C541B0 /* LocalOmniClient.swift */,
 				487D34CE62F1B2250D62079A /* ManagedInferenceRuntime.swift */,
 				F57142443B5BC464C4CBF1C3 /* ManagedMLXEngine.swift */,
@@ -1885,6 +1889,7 @@
 				6E1997BB317973CBF7ED0CB5 /* Resources */,
 				CF196B289AE657D74A080FCA /* Frameworks */,
 				28906F9CAEF98186F4B5CC8E /* Embed signed inference runtimes */,
+				C43C9F86902E7624472DF31B /* Sign Sparkle helpers with Developer ID */,
 			);
 			buildRules = (
 			);
@@ -2042,6 +2047,25 @@
 			shellPath = /bin/sh;
 			shellScript = "if [ \"${VAMP_BUNDLE_RUNTIMES:-NO}\" = YES ]; then\n  python3 \"$PROJECT_DIR/scripts/embed-inference-runtimes.py\" \\\n    --source \"$PROJECT_DIR/.release-runtimes\" \\\n    --destination \"$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Runtimes\" \\\n    --identity \"$EXPANDED_CODE_SIGN_IDENTITY\"\nfi\n";
 		};
+		C43C9F86902E7624472DF31B /* Sign Sparkle helpers with Developer ID */ = {
+			isa = PBXShellScriptBuildPhase;
+			alwaysOutOfDate = 1;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			inputFileListPaths = (
+			);
+			inputPaths = (
+			);
+			name = "Sign Sparkle helpers with Developer ID";
+			outputFileListPaths = (
+			);
+			outputPaths = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+			shellPath = /bin/sh;
+			shellScript = "bash \"$PROJECT_DIR/scripts/sign-sparkle-helpers.sh\"\n";
+		};
 /* End PBXShellScriptBuildPhase section */
 
 /* Begin PBXSourcesBuildPhase section */
@@ -2152,6 +2176,7 @@
 				50E885711CA987FD4B0437BC /* LLMProvider.swift in Sources */,
 				C3FB4B6B7D936F767086EE3F /* LegacyMigration.swift in Sources */,
 				EEAD62304AD930374BCA41C0 /* LocalAPIServer.swift in Sources */,
+				7A3488D621D1F164EEDA96E2 /* LocalModelHealth.swift in Sources */,
 				18BBFE77AF84FF8A8FC55AC9 /* LocalOmniClient.swift in Sources */,
 				9BFCACF460D1DFDB00D545B4 /* LocalTLSServer.swift in Sources */,
 				C39FE777242343F128EEB763 /* Log.swift in Sources */,
@@ -2365,6 +2390,7 @@
 				32E8C90F565D0F781F15F653 /* LLMProvider.swift in Sources */,
 				6F8808718847785CCEBB0323 /* LegacyMigration.swift in Sources */,
 				28F20550B28F38B2E692363D /* LocalAPIServer.swift in Sources */,
+				D93FD79076DC07FA7872B2E6 /* LocalModelHealth.swift in Sources */,
 				4A6000FDD6C994066D9B23D4 /* LocalOmniClient.swift in Sources */,
 				396E55A002C95927EBFBC91C /* LocalTLSServer.swift in Sources */,
 				1CC5FD34C8E75764B882E048 /* Log.swift in Sources */,
@@ -2725,7 +2751,7 @@
 				CODE_SIGN_IDENTITY = "";
 				"CODE_SIGN_IDENTITY[sdk=iphoneos*]" = "Apple Distribution";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 154;
+				CURRENT_PROJECT_VERSION = 155;
 				DEVELOPMENT_TEAM = "";
 				"DEVELOPMENT_TEAM[sdk=iphoneos*]" = PUH4GMFV56;
 				GENERATE_INFOPLIST_FILE = NO;
@@ -2735,7 +2761,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.10.66;
+				MARKETING_VERSION = 0.10.67;
 				PRODUCT_BUNDLE_IDENTIFIER = com.beetcode.remote.ios;
 				PRODUCT_MODULE_NAME = BeetCodeRemoteIOS;
 				PRODUCT_NAME = "Vamp Companion";
@@ -2756,7 +2782,7 @@
 				CODE_SIGN_ENTITLEMENTS = iOSApp/BeetCodeRemote.entitlements;
 				CODE_SIGN_IDENTITY = "";
 				CODE_SIGN_STYLE = Manual;
-				CURRENT_PROJECT_VERSION = 154;
+				CURRENT_PROJECT_VERSION = 155;
 				DEVELOPMENT_TEAM = "";
 				GENERATE_INFOPLIST_FILE = NO;
 				INFOPLIST_FILE = iOSApp/Info.plist;
@@ -2765,7 +2791,7 @@
 					"$(inherited)",
 					"@executable_path/Frameworks",
 				);
-				MARKETING_VERSION = 0.10.66;
+				MARKETING_VERSION = 0.10.67;
 				PRODUCT_BUNDLE_IDENTIFIER = com.beetcode.remote.ios;
 				PRODUCT_MODULE_NAME = BeetCodeRemoteIOS;
 				PRODUCT_NAME = "Vamp Companion";
@@ -2966,7 +2992,7 @@
 				CODE_SIGN_IDENTITY = "Apple Development";
 				CODE_SIGN_INJECT_BASE_ENTITLEMENTS = NO;
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 140;
+				CURRENT_PROJECT_VERSION = 141;
 				DEVELOPMENT_TEAM = 438VSM6P5L;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -2976,7 +3002,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.10.61;
+				MARKETING_VERSION = 0.10.62;
 				PRODUCT_BUNDLE_IDENTIFIER = com.beetcode.app;
 				PRODUCT_MODULE_NAME = BeetCode;
 				PRODUCT_NAME = "Vamp Assistant";
@@ -3031,7 +3057,7 @@
 				ASSETCATALOG_COMPILER_GLOBAL_ACCENT_COLOR_NAME = AccentColor;
 				CODE_SIGN_IDENTITY = "Apple Development";
 				COMBINE_HIDPI_IMAGES = YES;
-				CURRENT_PROJECT_VERSION = 140;
+				CURRENT_PROJECT_VERSION = 141;
 				DEVELOPMENT_TEAM = 438VSM6P5L;
 				ENABLE_APP_SANDBOX = NO;
 				ENABLE_HARDENED_RUNTIME = YES;
@@ -3041,7 +3067,7 @@
 					"$(inherited)",
 					"@executable_path/../Frameworks",
 				);
-				MARKETING_VERSION = 0.10.61;
+				MARKETING_VERSION = 0.10.62;
 				PRODUCT_BUNDLE_IDENTIFIER = com.beetcode.app;
 				PRODUCT_MODULE_NAME = BeetCode;
 				PRODUCT_NAME = "Vamp Assistant";

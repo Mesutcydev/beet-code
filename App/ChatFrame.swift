@@ -48,10 +48,7 @@ struct ChatInputWell: View {
             if !store.attachments.isEmpty {
                 attachmentLane.transition(.hyRise)
             }
-            VStack(alignment: .leading, spacing: 0) {
-                modeTabs
-                card
-            }
+            card
             hintRow
         }
         .animation(Hy.Motion.spring, value: store.attachments.map(\.id))
@@ -100,23 +97,25 @@ struct ChatInputWell: View {
         }
     }
 
-    /// Tabs 32 high, the chosen one 36 and joined to the card below it.
-    private var modeTabs: some View {
-        HStack(alignment: .bottom, spacing: 4) {
+    /// AUTO / PLAN / GOAL as one switch cut into the chassis: the chosen
+    /// position is the inverted plate with its LED lit.
+    private var modeSwitch: some View {
+        HStack(spacing: 2) {
             ForEach(ComposerMode.allCases) { mode in
                 let on = currentMode == mode
                 Button { withAnimation(Hy.Motion.spring) { select(mode) } } label: {
-                    Text(mode.rawValue)
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundStyle(on ? Hy.text : Hy.text2)
-                        .padding(.horizontal, compactRow ? 12 : 16)
-                        .frame(height: on ? 36 : 32)
-                        .background(UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12, style: .continuous)
-                            .fill(on ? Hy.raise : .clear))
-                        .overlay(UnevenRoundedRectangle(topLeadingRadius: 12, topTrailingRadius: 12, style: .continuous)
-                            .strokeBorder(on ? Hy.line2 : .clear, lineWidth: 0.5)
-                            .mask(alignment: .top) { Rectangle().padding(.bottom, 1) })
-                        .contentShape(Rectangle())
+                    HStack(spacing: 6) {
+                        FieldLED(color: Hy.accent, lit: on, size: 5)
+                        Text(mode.rawValue.uppercased())
+                            .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                            .tracking(0.8)
+                    }
+                    .foregroundStyle(on ? Hy.plateInk : Hy.text2)
+                    .padding(.horizontal, 10)
+                    .frame(height: 24)
+                    .background(RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        .fill(on ? Hy.plate : .clear))
+                    .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
                 .help(mode.help)
@@ -124,35 +123,42 @@ struct ChatInputWell: View {
                 .accessibilityAddTraits(on ? [.isSelected] : [])
             }
         }
-        .frame(height: 36, alignment: .bottom)
-        .padding(.leading, 16)
+        .padding(2)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Hy.track))
         .accessibilityElement(children: .contain)
         .accessibilityLabel("Mode")
     }
 
+    /// The Field Unit chassis: mode switch and status on top, the draft in a
+    /// recessed slot, the key deck underneath.
     private var card: some View {
-        let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        return VStack(alignment: .leading, spacing: 8) {
+        let shape = RoundedRectangle(cornerRadius: 14, style: .continuous)
+        let slot = RoundedRectangle(cornerRadius: 10, style: .continuous)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 10) {
+                modeSwitch
+                Spacer(minLength: 8)
+                statusReadout
+            }
             editor
-                .padding(.horizontal, 8)
-                .padding(.vertical, 4)
-                .frame(minHeight: 56, alignment: .topLeading)
+                .padding(.horizontal, 12)
+                .padding(.vertical, 10)
+                .frame(minHeight: 64, alignment: .topLeading)
+                .background(slot.fill(Hy.track))
+                .overlay(slot.strokeBorder(editorFocused ? Hy.accent : Hy.line,
+                                           lineWidth: editorFocused ? 1.5 : 1)
+                    .allowsHitTesting(false))
+                .contentShape(slot)
+                .onTapGesture { editorFocused = true }
+                .animation(Hy.Motion.hover, value: editorFocused)
             keyRow
         }
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .topLeading)
-        .background(shape.fill(Hy.raise))
-        .overlay(shape.strokeBorder(Hy.line2, lineWidth: 0.5).allowsHitTesting(false))
-        .overlay(alignment: .top) { progressLine }
-        .background {
-            // Focus: a 3.5 pt accent halo outside the card.
-            shape.stroke(Hy.accent.opacity(editorFocused ? 0.45 : 0), lineWidth: 7)
-                .padding(-1)
-                .animation(Hy.Motion.out(Hy.Motion.t3), value: editorFocused)
-        }
-        .shadow(color: Hy.shadow, radius: 12, y: 8)
-        .contentShape(shape)
-        .onTapGesture { editorFocused = true }
+        .background(shape.fill(Hy.chassis))
+        .background(shape.fill(Hy.keyLip).offset(y: 2))
+        .overlay(shape.strokeBorder(Hy.keyRim, lineWidth: 1).allowsHitTesting(false))
+        .shadow(color: Hy.shadow, radius: 10, y: 6)
         .defaultFocus($editorFocused, true)
     }
 
@@ -160,16 +166,27 @@ struct ChatInputWell: View {
         controller.pendingApproval != nil || controller.pendingQuestion != nil || controller.pendingPlan != nil
     }
 
-    /// A 2 pt indeterminate line across the top while the agent works; amber
-    /// and slower while it waits for you.
-    @ViewBuilder
-    private var progressLine: some View {
-        if controller.isRunning || isWaiting {
-            HyIndeterminateLine(color: isWaiting ? Hy.warn : Hy.accent, period: isWaiting ? 2.6 : 1.6)
-                .frame(height: 2)
-                .padding(.horizontal, 24)
-                .transition(.opacity)
+    /// Truthful run state: the scanner sweeps while the agent works (amber
+    /// while it waits for you), otherwise one LED says whether a model is up.
+    private var statusReadout: some View {
+        HStack(spacing: 8) {
+            if controller.isRunning || isWaiting {
+                FieldScanner(segments: 7, height: 6, lit: isWaiting ? Hy.warn : Hy.accent)
+                    .frame(width: 64)
+                    .transition(.opacity)
+            } else {
+                FieldLED(color: Hy.led, lit: appState.isModelReady)
+            }
+            FieldPrint(text: statusWord, color: Hy.text2)
         }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Status: \(statusWord)")
+    }
+
+    private var statusWord: String {
+        if isWaiting { return "Waiting on you" }
+        if controller.isRunning { return "Running" }
+        return appState.isModelReady ? "Ready" : "No model"
     }
 
     /// One row under the draft: attach, context and model on the leading side,
@@ -179,13 +196,13 @@ struct ChatInputWell: View {
         // One family of quiet 32 pt controls on one line: what the message
         // carries on the left, the model in the middle taking the free width,
         // then the turn's options, the context ring and the one action.
-        return HStack(spacing: 4) {
-            Button(action: attachFiles) { Image(systemName: "plus") }
-                .buttonStyle(HyIconButtonStyle(size: 32, radius: 8))
+        return HStack(spacing: 6) {
+            Button(action: attachFiles) { keyGlyph("plus") }
+                .buttonStyle(FieldKeyStyle())
                 .help("Attach files")
                 .accessibilityLabel("Attach files")
-            Button { showsTurnContext = true } label: { Image(systemName: "at") }
-                .buttonStyle(HyIconButtonStyle(size: 32, radius: 8, isOn: showsTurnContext))
+            Button { showsTurnContext = true } label: { keyGlyph("at") }
+                .buttonStyle(FieldKeyStyle(tone: showsTurnContext ? .plate : .key))
                 .help("Roles and context for this turn")
                 .accessibilityLabel("Context")
                 .popover(isPresented: $showsTurnContext) { IntentPicker(store: store).background(Hy.raise) }
@@ -196,8 +213,14 @@ struct ChatInputWell: View {
             toolsIcon
             if !compactRow { contextRing.padding(.horizontal, 4) }
             if controller.isRunning && populated {
-                Button { _ = store.queue() } label: { Text("Queue") }
-                    .buttonStyle(HyButtonStyle(kind: .tint))
+                Button { _ = store.queue() } label: {
+                    Text("QUEUE")
+                        .font(.system(size: 10.5, weight: .semibold, design: .monospaced))
+                        .tracking(0.8)
+                        .padding(.horizontal, 12)
+                        .frame(height: 30)
+                }
+                    .buttonStyle(FieldKeyStyle())
                     .disabled(!store.canQueue)
                     .help("Queue this follow-up; it runs when the current turn finishes")
                     .accessibilityIdentifier("queue-follow-up")
@@ -209,18 +232,24 @@ struct ChatInputWell: View {
         }
     }
 
+    private func keyGlyph(_ symbol: String) -> some View {
+        Image(systemName: symbol)
+            .font(.system(size: 13, weight: .medium))
+            .frame(width: 32, height: 30)
+    }
+
     private var contextRing: some View {
         let fraction = min(1, max(0, store.estimate.utilization ?? 0))
         return HStack(spacing: 4) {
             ZStack {
-                Circle().stroke(Hy.line2, lineWidth: 2)
+                Circle().stroke(Hy.track, lineWidth: 2)
                 Circle().trim(from: 0, to: fraction)
                     .stroke(fraction > 0.85 ? Hy.warn : Hy.text2, style: StrokeStyle(lineWidth: 2, lineCap: .round))
                     .rotationEffect(.degrees(-90))
             }
             .frame(width: 14, height: 14)
             Text(HyAgentLane.tokens(store.estimate.requestTokens))
-                .font(.system(size: 11))
+                .font(.system(size: 10.5, design: .monospaced))
                 .foregroundStyle(Hy.text3)
                 .monospacedDigit()
         }
@@ -232,9 +261,15 @@ struct ChatInputWell: View {
 
     /// The composer's honest status line, or the key hint when nothing is wrong.
     private var hintRow: some View {
-        Text(composerNote ?? keyHint)
-            .font(.system(size: 11))
-            .foregroundStyle(composerNote != nil && composerNoteIsFault ? Hy.warn : Hy.text3)
+        Group {
+            if let composerNote {
+                Text(composerNote)
+                    .font(.system(size: 11))
+                    .foregroundStyle(composerNoteIsFault ? Hy.warn : Hy.text3)
+            } else {
+                FieldPrint(text: keyHint, color: Hy.text3, size: 9.5)
+            }
+        }
             .lineLimit(1)
             .truncationMode(.tail)
             .frame(maxWidth: .infinity)
@@ -357,7 +392,9 @@ struct ChatInputWell: View {
                     .padding(.leading, 12)
                     .padding(.trailing, 4)
                     .frame(height: 32)
-                    .hyRaised(radius: 8, shadow: false)
+                    .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Hy.keyFace))
+                    .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
+                        .strokeBorder(Hy.keyRim, lineWidth: 1))
                 }
             }
             .padding(.horizontal, 1)
@@ -375,8 +412,8 @@ struct ChatInputWell: View {
             Divider()
             Toggle("Mac control", isOn: $settings.computerControlEnabled)
             Toggle("Plan before working", isOn: $settings.planMode)
-        } label: { Image(systemName: "slider.horizontal.3") }
-        .menuStyle(.button).buttonStyle(HyIconButtonStyle(size: 32, radius: 8)).menuIndicator(.hidden).fixedSize()
+        } label: { keyGlyph("slider.horizontal.3") }
+        .menuStyle(.button).buttonStyle(FieldKeyStyle()).menuIndicator(.hidden).fixedSize()
         .help("Task options").accessibilityLabel("Task options")
     }
 
@@ -392,9 +429,9 @@ struct ChatInputWell: View {
                 }
             }
         } label: {
-            Image(systemName: controller.workspaceURL == nil ? "folder.badge.plus" : "folder")
+            keyGlyph(controller.workspaceURL == nil ? "folder.badge.plus" : "folder")
         }
-        .menuStyle(.button).buttonStyle(HyIconButtonStyle(size: 32, radius: 8)).menuIndicator(.hidden).fixedSize()
+        .menuStyle(.button).buttonStyle(FieldKeyStyle()).menuIndicator(.hidden).fixedSize()
         .help(controller.workspaceURL?.path ?? "Add project context")
         .accessibilityLabel("Project: \(controller.workspaceURL?.lastPathComponent ?? "None")")
     }
@@ -420,18 +457,11 @@ struct ChatInputWell: View {
                         .transition(.scale(scale: 0.6).combined(with: .opacity))
                 }
             }
-            .foregroundStyle(running ? Hy.bg : (off ? Hy.text3 : Color.white))
-            .frame(width: 32, height: 32)
-            .background(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(running ? Hy.text : (off ? (Hy.oled ? Color.clear : Hy.sel) : Hy.accent)))
-            .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .strokeBorder(off && Hy.oled ? Hy.line2 : .clear, lineWidth: 0.5))
-            .rotationEffect(.degrees(running ? 0 : 0))
-            .contentShape(Rectangle())
+            .frame(width: 40, height: 30)
         }
-        .buttonStyle(HySendPressStyle())
+        // The one orange key on the deck; stop is the inverted plate.
+        .buttonStyle(FieldKeyStyle(tone: running ? .plate : (off ? .key : .signal)))
         .animation(Hy.Motion.spring, value: running)
-        .animation(Hy.Motion.hover, value: off)
         // No `.defaultAction`: Return belongs to the editor, which honours the
         // user's send-key preference and never dispatches on marked text.
         .disabled(off)

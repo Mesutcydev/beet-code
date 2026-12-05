@@ -232,7 +232,7 @@ final class RemoteLLMEngine: LLMEngine, NativeToolConfigurable, @unchecked Senda
 /// Routes engine requests to either the local MLX engine or the active BYOK
 /// remote endpoint. AppState holds one router; switching providers swaps the
 /// delegate without touching the agent or UI layers.
-final class EngineRouter: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
+final class EngineRouter: LLMEngine, NativeToolConfigurable, SystemPrefixPriming, @unchecked Sendable {
 
     enum Source: Equatable {
         case localMLX
@@ -260,6 +260,18 @@ final class EngineRouter: LLMEngine, NativeToolConfigurable, @unchecked Sendable
     /// The pool (when the router runs pooled) — exposed for AppState and the
     /// memory-pressure coordinator.
     var enginePool: EnginePool? { pool }
+
+    /// Primes the local prompt cache for a session about to start. A no-op
+    /// while a remote endpoint is active.
+    func primeSystemPrefix(_ system: String, maxTokens: Int?) async {
+        guard withLock({ currentRemote == nil }) else { return }
+        if let pool {
+            await pool.primeActiveSystemPrefix(system, maxTokens: maxTokens)
+        } else {
+            await (local as? any SystemPrefixPriming)?.primeSystemPrefix(
+                system, maxTokens: maxTokens)
+        }
+    }
 
     var activeRemoteEndpoint: RemoteEndpoint? {
         withLock { currentRemote?.endpoint }

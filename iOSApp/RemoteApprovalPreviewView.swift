@@ -2,19 +2,12 @@ import SwiftUI
 
 // MARK: - Approval preview
 
-/// Shows what an approval request would actually do: the unified diff for a
-/// file edit, or the exact command for a shell run.
-///
-/// This is the phone's review surface. Approving from a phone is the common
-/// case — you are away from the desk when the agent stops and asks — so it is
-/// the one screen that most needs to show the change rather than describe it.
+/// Precision diff / command preview for approval cards.
 struct RemoteApprovalPreviewView: View {
     let preview: RemoteApprovalPreview
     @Environment(\.remoteAppearance) private var appearance
-    /// Long diffs start collapsed: an approval card that pushes its own buttons
-    /// off screen is worse than one that makes you tap once to see more.
-    @ScaledMetric(relativeTo: .footnote) private var codeFontSize: CGFloat = 13
-    @ScaledMetric(relativeTo: .footnote) private var codeLineHeight: CGFloat = 20
+    @ScaledMetric(relativeTo: .footnote) private var codeFontSize: CGFloat = 12.5
+    @ScaledMetric(relativeTo: .footnote) private var codeLineHeight: CGFloat = 19
     @State private var expanded = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -33,24 +26,35 @@ struct RemoteApprovalPreviewView: View {
 
     var body: some View {
         if preview.hasContent {
-            VStack(alignment: .leading, spacing: 8) {
+            VStack(alignment: .leading, spacing: 0) {
                 header
+                    .padding(.horizontal, 11)
+                    .padding(.vertical, 8)
+                    .overlay(alignment: .bottom) { VampHairline().opacity(0.65) }
                 lineList
+                    .padding(.vertical, 4)
                 if remaining > 0 || (expanded && parsed.shown.count > Self.collapsedLines) {
+                    VampHairline().opacity(0.65)
                     Button {
                         withAnimation(reduceMotion ? nil : RemoteInstrument.motion) { expanded.toggle() }
                     } label: {
                         Text(expanded ? "Show less" : "Show \(remaining) more line\(remaining == 1 ? "" : "s")")
-                            .font(.caption.weight(.semibold))
+                            .font(.caption.monospaced().weight(.semibold))
                             .foregroundStyle(BeetTheme.accentBright)
-                            .frame(maxWidth: .infinity, minHeight: 44)
+                            .frame(maxWidth: .infinity, minHeight: 40)
                             .contentShape(Rectangle())
                     }
-                    .buttonStyle(RemotePressButtonStyle())
+                    .buttonStyle(VampScalePressStyle(scale: 0.98))
                 }
             }
-            .padding(11)
-            .remoteRecess()
+            .background(
+                appearance == .dark ? Color(red: 0.065, green: 0.068, blue: 0.082) : RemoteInstrument.recess,
+                in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(RemoteInstrument.seam.opacity(0.75), lineWidth: 0.75)
+            }
+            .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
         }
     }
 
@@ -58,21 +62,27 @@ struct RemoteApprovalPreviewView: View {
         HStack(spacing: 7) {
             Image(systemName: preview.isDiff ? "doc.text" : "terminal")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(BeetTheme.secondaryText(appearance))
+                .foregroundStyle(RemoteInstrument.secondaryInk)
                 .accessibilityHidden(true)
             Text(preview.isDiff ? (preview.path ?? "Edit") : "Command")
                 .font(.caption.monospaced().weight(.medium))
-                .foregroundStyle(BeetTheme.secondaryText(appearance))
+                .foregroundStyle(RemoteInstrument.ink.opacity(0.85))
                 .lineLimit(1)
                 .truncationMode(.middle)
             Spacer(minLength: 6)
             if preview.isDiff, let added = preview.added, let removed = preview.removed {
                 Text("+\(added)")
-                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .font(.caption2.monospacedDigit().weight(.bold))
                     .foregroundStyle(Self.addedText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Self.addedText.opacity(0.14), in: Capsule())
                 Text("-\(removed)")
-                    .font(.caption2.monospacedDigit().weight(.semibold))
+                    .font(.caption2.monospacedDigit().weight(.bold))
                     .foregroundStyle(Self.removedText)
+                    .padding(.horizontal, 6)
+                    .padding(.vertical, 2)
+                    .background(Self.removedText.opacity(0.14), in: Capsule())
             }
         }
         .accessibilityElement(children: .combine)
@@ -88,8 +98,7 @@ struct RemoteApprovalPreviewView: View {
                         .fixedSize(horizontal: true, vertical: false)
                         .frame(height: codeLineHeight)
                         .foregroundStyle(color(for: line))
-                        .padding(.horizontal, 6)
-
+                        .padding(.horizontal, 10)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         .background(background(for: line))
                 }
@@ -104,15 +113,13 @@ struct RemoteApprovalPreviewView: View {
                             : "Command: \(preview.content ?? "")")
     }
 
-    // Diff colouring. Only applied to real diffs — a shell command is one
-    // block of text and must not have its leading dashes read as deletions.
     private static let addedText = RemoteInstrument.green
     private static let removedText = RemoteInstrument.danger
 
     private func color(for line: String) -> Color {
         guard preview.isDiff else { return RemoteInstrument.ink }
         if line.hasPrefix("+++") || line.hasPrefix("---") || line.hasPrefix("@@") {
-            return BeetTheme.secondaryText(appearance)
+            return RemoteInstrument.secondaryInk
         }
         if line.hasPrefix("+") { return Self.addedText }
         if line.hasPrefix("-") { return Self.removedText }
@@ -122,8 +129,8 @@ struct RemoteApprovalPreviewView: View {
     private func background(for line: String) -> Color {
         guard preview.isDiff else { return .clear }
         if line.hasPrefix("+++") || line.hasPrefix("---") { return .clear }
-        if line.hasPrefix("+") { return Self.addedText.opacity(0.11) }
-        if line.hasPrefix("-") { return Self.removedText.opacity(0.11) }
+        if line.hasPrefix("+") { return Self.addedText.opacity(0.12) }
+        if line.hasPrefix("-") { return Self.removedText.opacity(0.12) }
         return .clear
     }
 

@@ -414,6 +414,29 @@ enum SessionCrypto {
 }
 
 /// JSON-file-backed session persistence under Application Support/BeetCode.
+/// The browsing fields of a saved session, without its transcript. Lists and
+/// workspace lookups read these; a full record is decoded only for the few
+/// sessions that are shown in detail.
+struct SessionSummary: Sendable, Equatable, Identifiable {
+    let id: UUID
+    let title: String
+    let createdAt: Date
+    let updatedAt: Date
+    let workspacePath: String
+    let source: SessionSource
+    let messageCount: Int
+
+    init(_ record: SessionRecord) {
+        id = record.id
+        title = record.title
+        createdAt = record.createdAt
+        updatedAt = record.updatedAt
+        workspacePath = record.workspacePath
+        source = record.source
+        messageCount = record.messages.count
+    }
+}
+
 /// Sessions are encrypted with a Keychain-held key; the sessions directory
 /// is additionally chmod 0700 as defense in depth.
 final class SessionStore: @unchecked Sendable {
@@ -617,10 +640,8 @@ final class SessionStore: @unchecked Sendable {
         lock.lock()
         saveGenerations[record.id] = (saveGenerations[record.id] ?? 0) &+ 1
         pendingSaves.removeValue(forKey: record.id)
-        if var cache = allCache {
-            cache.records.removeAll { $0.id == record.id }
-            allCache = cache
-        }
+        summaryGeneration &+= 1
+        summaryCache?[record.id] = nil
         lock.unlock()
         try? FileManager.default.removeItem(at: url(for: record.id))
         // Release the tree pins this session created. Best-effort and outside
@@ -638,39 +659,62 @@ final class SessionStore: @unchecked Sendable {
         return Array(pendingSaves.values)
     }
 
-    /// TTL cache over loadAll(): consumers that need "all sessions" often
-    /// (the agent loop's workspace-history digest, the sidebar) must not pay
-    /// a decrypt-every-file pass per call. Saves and deletes invalidate.
-    private var allCache: (at: Date, records: [SessionRecord])?
+    /// Browsing summaries of every saved session, keyed by id. Lists and the
+    /// workspace digest read these instead of decoding transcripts. Built on
+    /// first use, then kept current by save() and delete(). Nothing expires on
+    /// a timer, so a warm list never re-decrypts the library, and the index
+    /// holds no transcripts, so its size does not grow with message history.
+    private var summaryCache: [UUID: SessionSummary]?
+    /// Bumped by every save and delete. A build that raced with one is
+    /// returned to its caller but not kept.
+    private var summaryGeneration: UInt64 = 0
 
-    /// loadAll() with a freshness budget: repeated calls within `maxAge`
-    /// reuse the last snapshot instead of re-decrypting every session file.
-    func cachedAll(maxAge: TimeInterval = 60) -> [SessionRecord] {
+    /// Summaries of every saved session. The first call decodes each file once;
+    /// later calls read the warm index.
+    func summaries() -> [SessionSummary] {
         lock.lock()
-        if let cache = allCache, Date().timeIntervalSince(cache.at) < maxAge {
-            let records = cache.records
+        if let cache = summaryCache {
             lock.unlock()
-            return records
+            return Array(cache.values)
+        }
+        let generation = summaryGeneration
+        lock.unlock()
+        let built = buildSummaries()
+        lock.lock()
+        if summaryCache == nil, summaryGeneration == generation {
+            summaryCache = built
         }
         lock.unlock()
-        let records = loadAll()
-        lock.lock()
-        allCache = (Date(), records)
-        lock.unlock()
-        return records
+        return Array(built.values)
+    }
+
+    /// Decodes every session file once, keeping only its summary. Each record
+    /// is released as soon as its summary is taken.
+    private func buildSummaries() -> [UUID: SessionSummary] {
+        let dir = sessionsDir
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: dir.path)) ?? []
+        var built: [UUID: SessionSummary] = [:]
+        for name in names where name.hasSuffix(".session") {
+            guard UUID(uuidString: String(name.dropLast(".session".count))) != nil,
+                  let data = try? Data(contentsOf: dir.appendingPathComponent(name))
+            else { continue }
+            let decoded: SessionRecord?
+            if let decrypted = SessionCrypto.decrypt(data),
+               let record = try? JSONDecoder().decode(SessionRecord.self, from: decrypted) {
+                decoded = record
+            } else {
+                decoded = try? JSONDecoder().decode(SessionRecord.self, from: data)
+            }
+            if let decoded { built[decoded.id] = SessionSummary(decoded) }
+        }
+        return built
     }
 
     /// Fold one saved record into the browsing snapshot, keeping it warm.
     private func updateCache(with record: SessionRecord) {
         lock.lock()
-        if var cache = allCache {
-            if let index = cache.records.firstIndex(where: { $0.id == record.id }) {
-                cache.records[index] = record
-            } else {
-                cache.records.insert(record, at: 0)
-            }
-            allCache = cache
-        }
+        summaryGeneration &+= 1
+        summaryCache?[record.id] = SessionSummary(record)
         lock.unlock()
     }
 
@@ -704,21 +748,12 @@ final class SessionStore: @unchecked Sendable {
         }
     }
 
-    /// The browsing snapshot WITHOUT triggering a load: nil when cold or
-    /// stale. Lets a popover paint instantly from warm state instead of
-    /// showing an empty "loading" shell.
-    func cachedSnapshot(maxAge: TimeInterval = 60) -> [SessionRecord]? {
-        lock.lock()
-        defer { lock.unlock() }
-        guard let cache = allCache,
-              Date().timeIntervalSince(cache.at) < maxAge else { return nil }
-        return cache.records
-    }
-
-    /// Drops the snapshot — tests can call it directly for determinism.
+    /// Drops the summary index. The next summaries() call rebuilds it from
+    /// disk; tests use this to force a rebuild after a write that bypassed save().
     func invalidateCache() {
         lock.lock()
-        allCache = nil
+        summaryCache = nil
+        summaryGeneration &+= 1
         lock.unlock()
     }
 

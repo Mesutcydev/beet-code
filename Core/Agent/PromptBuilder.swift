@@ -146,8 +146,11 @@ enum PromptBuilder {
                 sections.append("# Project policy\n\n\(bounded(projectPolicy, characters: 4_000))")
             }
 
-            if let memorySection {
-                sections.append("# Memory\n\n\(bounded(memorySection, characters: 6_000))")
+            // Workspace history: what earlier sessions in THIS folder were about
+            // — BeetCode's own and chats imported from Claude / Codex / Cursor.
+            // Stable for the workspace, so it sits in the cacheable head.
+            if let workspaceHistory, !workspaceHistory.isEmpty {
+                sections.append("# Earlier work in this workspace\n\n\(bounded(workspaceHistory, characters: 4_000))")
             }
 
             sections.append("""
@@ -168,19 +171,19 @@ enum PromptBuilder {
         sections.append("# Tool argument schemas\n\n" + toolDocs.joined(separator: "\n\n"))
 
         if !leanPrompt {
+            // Message-dependent sections come last. Memory and the repo index
+            // follow the message's keywords, so keeping them after the stable
+            // tool block lets the server's prefix cache cover everything before.
+            if let memorySection {
+                sections.append("# Memory\n\n\(bounded(memorySection, characters: 6_000))")
+            }
+
             // Bounded repository context: the model sees the project shape and
             // per-file summaries instead of raw file dumps. Summaries survive
             // compaction because they live in the system prompt.
             if let repoIndex, !repoIndex.entries.isEmpty {
                 sections.append(
                     "# Workspace structure (bounded index)\n\n\(bounded(repoIndex.render, characters: 8_000))")
-            }
-
-            // Workspace history: what earlier sessions in THIS folder were about
-            // — BeetCode's own and chats imported from Claude / Codex / Cursor.
-            // Bounded digest; like memory it survives compaction in the prompt.
-            if let workspaceHistory, !workspaceHistory.isEmpty {
-                sections.append("# Earlier work in this workspace\n\n\(bounded(workspaceHistory, characters: 4_000))")
             }
         } else {
             // Large local models on a memory-constrained Mac cannot afford a
@@ -191,7 +194,7 @@ enum PromptBuilder {
 
             Answer ordinary questions directly when no file inspection or edit
             is needed. Do not call a tool just to be helpful. For coding work,
-            use only the compact tool list above and keep each step focused.
+            use only the tool list in this prompt and keep each step focused.
             For a short request such as "Reply with exactly X", return exactly
             the requested text. Do not add greetings, identity statements,
             "Task complete", or a conclusion unless the user asks for them.

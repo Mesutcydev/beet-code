@@ -147,8 +147,6 @@ struct RemoteSettingsSheet: View {
         ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }
           .vampUtilityAction()
       }
-      .toolbarBackground(BeetTheme.background(appearance), for: .navigationBar)
-      .toolbarBackground(.visible, for: .navigationBar)
       .confirmationDialog(
         "Forget this Mac?",
         isPresented: $showForgetMac,
@@ -193,7 +191,7 @@ struct RemoteSettingsSheet: View {
         Text(store.errorMessage ?? "Unknown error")
       }
     }
-    .presentationCornerRadius(12)
+    .presentationCornerRadius(24)
   }
 
   private func settingsRow(

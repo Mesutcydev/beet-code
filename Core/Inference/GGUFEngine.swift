@@ -11,7 +11,7 @@ import Foundation
 /// Lifecycle mirrors the MLX engine: admission goes through `MemoryAdvisor`,
 /// generation is serialized on the pool's shared `GenerationGate`, and unload
 /// terminates the server process.
-final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
+final class GGUFEngine: LLMEngine, NativeToolConfigurable, SystemPrefixPriming, @unchecked Sendable {
 
     enum GGUFError: Error, LocalizedError, Equatable {
         case noGGUFFile
@@ -151,6 +151,18 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
             else { return nil }
             let request = turns.last(where: { $0.role == .user })?.content ?? ""
             return requestsDeepReasoning(request) ? nil : "none"
+        }
+
+        /// Same rule as `reasoningEffort`, but the value is fixed for the session.
+        /// The effort line is rendered at the top of the prompt, so a per-message
+        /// value would invalidate the server's prefix cache. Local chat-only
+        /// sessions therefore no longer switch to deep reasoning per message.
+        static func pinnedReasoningEffort(turns: [ChatTurn], maxTokens: Int?) -> String? {
+            if let maxTokens, maxTokens <= 512 { return "none" }
+            guard let system = turns.first(where: { $0.role == .system })?.content,
+                  system.localizedCaseInsensitiveContains("chat-only mode")
+            else { return nil }
+            return "none"
         }
 
         private static func requestsDeepReasoning(_ request: String) -> Bool {
@@ -776,29 +788,6 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
             }
         }
         Log.engine.info("GGUF server ready: \(modelID, privacy: .public) on port \(serverPort)")
-        // SSD-backed (PLE) models page expert weights in from the drive the first time
-        // a prompt routes to them, so the first real turn runs well below steady-state
-        // speed. A short throwaway generation moves that page-in into load. Best effort:
-        // if it fails, only the speedup is lost.
-        if resolvedSSD != nil {
-            await Self.warmUpPagedWeights(port: serverPort)
-        }
-    }
-
-    /// Runs a short generation against a freshly loaded PLE server and discards the output.
-    private static func warmUpPagedWeights(port: Int) async {
-        guard let url = URL(string: "http://127.0.0.1:\(port)/v1/completions") else { return }
-        var request = URLRequest(url: url, timeoutInterval: 90)
-        request.httpMethod = "POST"
-        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
-        request.httpBody = try? JSONSerialization.data(withJSONObject: [
-            "prompt": "Describe three different kinds of weather and how they feel.",
-            "max_tokens": 32,
-            "temperature": 0,
-            "cache_prompt": false,
-        ] as [String: Any])
-        _ = try? await URLSession.shared.data(for: request)
-        Log.engine.info("PLE warm-up complete")
     }
 
     func unload() async {
@@ -856,9 +845,45 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
             preservedCachePrefixTurns: preserved)
     }
 
+    // MARK: System prefix priming
+
+    /// Fills the server's prompt cache with the session's stable head (tool
+    /// block, reasoning line, system prompt), so the first real turn only
+    /// prefills the user's message. Generates one token, discards it, and
+    /// leaves `accumulated` alone. Best effort: a failure only means the first
+    /// turn pays the prefill itself.
+    func primeSystemPrefix(_ system: String, maxTokens: Int?) async {
+        guard withLock({ loadedID != nil }) else { return }
+        let turns = [ChatTurn(role: .system, content: system)]
+        let baseURL = withLock { URL(string: "http://127.0.0.1:\(port)/v1")! }
+        let tools = withLock { nativeTools }
+        let stream = RemoteLLMClient.streamOpenAICompatible(
+            provider: .custom,
+            baseURL: baseURL,
+            apiKey: "",
+            model: "beetcode",
+            turns: turns,
+            temperature: 0,
+            maxTokens: 1,
+            // Use the effort the real turns send (derived from their token
+            // budget, not from this one-token request), or the template renders
+            // differently and the cached prefix misses.
+            reasoningEffort: Planner.pinnedReasoningEffort(turns: turns, maxTokens: maxTokens),
+            cachePrompt: true,
+            tools: tools,
+            slowPrefill: true,
+            onUsage: { _ in })
+        do {
+            for try await _ in stream {}
+        } catch {
+            // Best effort, see the doc comment.
+        }
+    }
+
     // MARK: Generation
 
     func stream(
+
         adding turns: [ChatTurn],
         maxTokens: Int?,
         temperature: Double?
@@ -891,10 +916,12 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
             turns: allTurns,
             temperature: temperature ?? 0.6,
             maxTokens: maxTokens,
-            reasoningEffort: Planner.reasoningEffort(
+            reasoningEffort: Planner.pinnedReasoningEffort(
                 turns: allTurns, maxTokens: maxTokens),
             cachePrompt: true,
             tools: tools,
+            // A cold prefill of a large prompt is silent for minutes on this Mac.
+            slowPrefill: true,
             onUsage: onUsage)
 
         // Relay while measuring throughput (same stats contract as the other
@@ -1313,3 +1340,10 @@ final class GGUFEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendable {
         return body()
     }
 }
+
+/// Engines that can pre-fill their prompt cache with a session's stable head
+/// (tool block, reasoning line, system prompt) before the first real turn.
+protocol SystemPrefixPriming: AnyObject, Sendable {
+    func primeSystemPrefix(_ system: String, maxTokens: Int?) async
+}
+

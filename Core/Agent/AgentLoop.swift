@@ -64,6 +64,10 @@ actor AgentLoop {
         /// as a user project. No tools, hooks, project context, memory,
         /// checkpoints, or subagents enter a chat-only loop.
         var chatOnly: Bool = false
+        /// Advertises the same tool list for every message in the session.
+        /// Per-message narrowing changes the rendered tool block, which sits at
+        /// the top of the prompt, so a llama-server prefix cache misses.
+        var pinnedToolRegistry: Bool = false
         /// TypeSafe guardrails (System One decisions, opt-in). Screening
         /// labels observation content that came from outside the workspace
         /// before the model reads it; escalation turns a would-be
@@ -99,7 +103,7 @@ actor AgentLoop {
     private let advertisedToolNames: Set<String>
 
     // Loop state
-    private var systemPrompt: String
+    private(set) var systemPrompt: String
     private var sentTurnCount = 0
     private var history: [ChatTurn] = []
     /// Images attached to the current user turn (native image input). Valid
@@ -214,7 +218,8 @@ actor AgentLoop {
         let advertisedTools = ToolRouter.select(
             from: allTools,
             for: taskHint,
-            preserveFullRegistry: effectiveConfiguration.chatOnly)
+            preserveFullRegistry: effectiveConfiguration.chatOnly
+                || effectiveConfiguration.pinnedToolRegistry)
         self.advertisedToolNames = Set(advertisedTools.map(\.name))
         var effectivePermissions = permissions
         if linuxContainer != nil { effectivePermissions.guestShell = true }
@@ -1245,26 +1250,80 @@ actor AgentLoop {
             contextTokens: contextTokens,
             contextWindow: configuration.contextWindowTokens)
 
-        var result = ""
         let maxTokens = configuration.thermalTokenCeiling.map {
             min(configuration.maxTokensPerTurn, $0)
         } ?? configuration.maxTokensPerTurn
+        let unsent = Array(history[sentTurnCount...])
+        sentTurnCount = history.count
+        var result = ""
         do {
-            let unsent = Array(history[sentTurnCount...])
-            sentTurnCount = history.count
-            let stream = engine.stream(
-                adding: unsent,
-                maxTokens: maxTokens,
-                temperature: configuration.temperature)
-            for try await chunk in stream {
-                if cancelled || pendingSteer != nil { break }
-                result += chunk
-                eventContinuation?.yield(.tokenDelta(chunk))
-            }
-        } catch is CancellationError {
-            throw CancellationError()
+            return try await streamTurn(turns: unsent, maxTokens: maxTokens, into: &result)
+        } catch let error where Self.isLocalStall(error) && result.isEmpty {
+            // Nothing reached the user yet, so the turn can be replayed. A
+            // restarted engine has no transcript: resend the whole history.
+            guard await engine.recoverFromStall() else { throw error }
+            eventContinuation?.yield(.modelStatus(.recovering))
+            result = ""
+            return try await streamTurn(turns: history, maxTokens: maxTokens, into: &result)
+        }
+    }
+
+    /// Streams one attempt. `result` keeps the partial text, so the caller can
+    /// tell whether anything reached the user before a failure.
+    private func streamTurn(
+        turns: [ChatTurn], maxTokens: Int, into result: inout String
+    ) async throws -> String {
+        let clock = StallClock()
+        let monitor = watchForStall(clock)
+        defer { monitor.cancel() }
+        let stream = engine.stream(
+            adding: turns,
+            maxTokens: maxTokens,
+            temperature: configuration.temperature)
+        for try await chunk in stream {
+            clock.touch()
+            if cancelled || pendingSteer != nil { break }
+            result += chunk
+            eventContinuation?.yield(.tokenDelta(chunk))
         }
         return result
+    }
+
+    /// Tells the user when the model has gone quiet, so a slow local reply
+    /// looks like work in progress rather than a hang. Each notice is sent once
+    /// per attempt.
+    private func watchForStall(_ clock: StallClock) -> Task<Void, Never> {
+        Task {
+            var notedSlow = false
+            var notedStalled = false
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(5))
+                let idle = Int(clock.idle)
+                if idle >= 20, !notedSlow {
+                    notedSlow = true
+                    eventContinuation?.yield(.modelStatus(.slow(
+                        seconds: idle, freeMemoryGB: SystemMemory.availableGB())))
+                }
+                if idle >= 60, !notedStalled {
+                    notedStalled = true
+                    eventContinuation?.yield(.modelStatus(.stalled(seconds: idle)))
+                }
+            }
+        }
+    }
+
+    /// Failures that mean the local server stopped answering, not that the
+    /// request itself was wrong: a stalled stream, or a server that dropped the
+    /// connection.
+    static func isLocalStall(_ error: Error) -> Bool {
+        if case RemoteLLMError.transport(let message) = error {
+            return message.contains("stream stalled")
+        }
+        if let urlError = error as? URLError {
+            return [.timedOut, .networkConnectionLost, .cannotConnectToHost]
+                .contains(urlError.code)
+        }
+        return false
     }
 
     /// Injects a pending steer as the next user turn. The visible transcript

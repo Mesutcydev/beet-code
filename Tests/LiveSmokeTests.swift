@@ -205,6 +205,160 @@ final class LiveSmokeTests: XCTestCase {
         await engine.unload()
     }
 
+    /// Two turns on one resident Qwen 4 engine with the pinned tool list. The
+    /// second turn should reuse the server's prompt cache for the system prefix,
+    /// so it should take far less time than the first.
+    func testQwen4PinnedToolsReuseCacheAcrossTurns() async throws {
+        guard ProcessInfo.processInfo.environment["BEETCODE_LIVE_QWEN4_AGENT"] == "1" else {
+            throw XCTSkip("Qwen4 agent tool smoke is opt-in (BEETCODE_LIVE_QWEN4_AGENT=1)")
+        }
+        let modelDir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(
+                "Library/Application Support/BeetCode/Models/qwen4-35b-a3b-uncensored-xs")
+        let modelFile = modelDir.appendingPathComponent("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS.gguf")
+        guard FileManager.default.fileExists(atPath: modelFile.path) else {
+            throw XCTSkip("Qwen4 GGUF model not installed")
+        }
+        let diskBytes = Int64(
+            (try FileManager.default.attributesOfItem(atPath: modelFile.path)[.size]
+                as? NSNumber)?.int64Value ?? 0)
+        let engine = GGUFEngine(resolveCompatibilityRuntime: { modelID, _, _ in
+            ManagedInferenceRuntime.available().first {
+                $0.kind == .llamaCompatibility && $0.models.contains(modelID)
+            }
+        })
+        try await engine.load(
+            directory: modelDir,
+            modelID: "qwen4-35b-a3b-uncensored-xs",
+            diskBytes: diskBytes,
+            contextSize: 8_192)
+        defer { Task { await engine.unload() } }
+
+        let workspace = TempWorkspace()
+        workspace.write("VALUE_ALPHA", to: "value.txt")
+        var config = AgentLoop.Configuration()
+        config.maxTurns = 5
+        config.maxTokensPerTurn = 512
+        config.temperature = 0
+        config.checkpointingEnabled = false
+        config.contextWindowTokens = 8_192
+        config.allowSubagents = false
+        config.leanPrompt = true
+        config.pinnedToolRegistry = true
+        let tools: [any AgentTool] = [ReadFileTool(), WriteFileTool(), RunCommandTool()]
+
+        func runTurn(_ message: String) async -> (seconds: Double, answer: String?) {
+            let loop = AgentLoop(
+                engine: engine,
+                workspace: workspace.workspace,
+                tools: tools,
+                permissions: PermissionGate(
+                    autoApproveEdits: false,
+                    autoApproveCommands: false,
+                    workspace: workspace.workspace),
+                configuration: config,
+                modelID: "qwen4-35b-a3b-uncensored-xs",
+                taskHint: message)
+            let collector = EventCollector()
+            let started = Date()
+            let stream = await loop.run(userMessage: message)
+            async let collection: Void = collector.start(stream)
+            let finish = await collector.waitForFinish(timeout: 300)
+            _ = await collection
+            let seconds = Date().timeIntervalSince(started)
+            if case .completed(let text)? = finish { return (seconds, text) }
+            return (seconds, nil)
+        }
+
+        let first = await runTurn("Read value.txt with the file tool and report its exact contents.")
+        let second = await runTurn("Read value.txt again and report only its first word.")
+        print(String(format: "[qwen4-cache] turn1 %.1fs answer=%@; turn2 %.1fs answer=%@",
+                     first.seconds, first.answer ?? "nil", second.seconds, second.answer ?? "nil"))
+        XCTAssertNotNil(first.answer, "first turn did not complete")
+        XCTAssertNotNil(second.answer, "second turn did not complete")
+        XCTAssertLessThan(second.seconds, first.seconds,
+                          "turn 2 should reuse the prompt cache and finish faster")
+    }
+
+    /// Session-open priming: the primer fills the server's prompt cache with the
+    /// tool block and system prompt the first turn will send, so that first real
+    /// turn should prefill only the user's message.
+    func testQwen4PrimedSessionFirstTurnIsFast() async throws {
+        guard ProcessInfo.processInfo.environment["BEETCODE_LIVE_QWEN4_AGENT"] == "1" else {
+            throw XCTSkip("Qwen4 agent tool smoke is opt-in (BEETCODE_LIVE_QWEN4_AGENT=1)")
+        }
+        let modelDir = URL(fileURLWithPath: NSHomeDirectory())
+            .appendingPathComponent(
+                "Library/Application Support/BeetCode/Models/qwen4-35b-a3b-uncensored-xs")
+        let modelFile = modelDir.appendingPathComponent("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS.gguf")
+        guard FileManager.default.fileExists(atPath: modelFile.path) else {
+            throw XCTSkip("Qwen4 GGUF model not installed")
+        }
+        let diskBytes = Int64(
+            (try FileManager.default.attributesOfItem(atPath: modelFile.path)[.size]
+                as? NSNumber)?.int64Value ?? 0)
+        let engine = GGUFEngine(resolveCompatibilityRuntime: { modelID, _, _ in
+            ManagedInferenceRuntime.available().first {
+                $0.kind == .llamaCompatibility && $0.models.contains(modelID)
+            }
+        })
+        try await engine.load(
+            directory: modelDir,
+            modelID: "qwen4-35b-a3b-uncensored-xs",
+            diskBytes: diskBytes,
+            contextSize: 8_192)
+        defer { Task { await engine.unload() } }
+
+        let workspace = TempWorkspace()
+        workspace.write("VALUE_ALPHA", to: "value.txt")
+        var config = AgentLoop.Configuration()
+        config.maxTurns = 5
+        config.maxTokensPerTurn = 512
+        config.temperature = 0
+        config.checkpointingEnabled = false
+        config.contextWindowTokens = 8_192
+        config.allowSubagents = false
+        config.leanPrompt = true
+        config.pinnedToolRegistry = true
+        let tools: [any AgentTool] = [ReadFileTool(), WriteFileTool(), RunCommandTool()]
+
+        func makeLoop(taskHint: String) -> AgentLoop {
+            AgentLoop(
+                engine: engine,
+                workspace: workspace.workspace,
+                tools: tools,
+                permissions: PermissionGate(
+                    autoApproveEdits: false,
+                    autoApproveCommands: false,
+                    workspace: workspace.workspace),
+                configuration: config,
+                modelID: "qwen4-35b-a3b-uncensored-xs",
+                taskHint: taskHint)
+        }
+
+        // Session open: prime with the same system prompt the first turn sends.
+        let primeStart = Date()
+        let primer = makeLoop(taskHint: "")
+        let system = await primer.systemPrompt
+        await engine.primeSystemPrefix(system, maxTokens: config.maxTokensPerTurn)
+        let primeSeconds = Date().timeIntervalSince(primeStart)
+
+        let message = "Read value.txt with the file tool and report its exact contents."
+        let loop = makeLoop(taskHint: message)
+        let collector = EventCollector()
+        let started = Date()
+        let stream = await loop.run(userMessage: message)
+        async let collection: Void = collector.start(stream)
+        let finish = await collector.waitForFinish(timeout: 300)
+        _ = await collection
+        let turnSeconds = Date().timeIntervalSince(started)
+        var answer: String?
+        if case .completed(let text)? = finish { answer = text }
+        print(String(format: "[qwen4-primed] prime %.1fs; first turn %.1fs answer=%@",
+                     primeSeconds, turnSeconds, answer ?? "nil"))
+        XCTAssertNotNil(answer, "first turn after priming did not complete")
+    }
+
     /// Same agent path as the Qwen3.8 test above, pointed at the imported Qwen 4 GGUF.
     func testQwen4NativeReadToolThroughAgentLoop() async throws {
         guard ProcessInfo.processInfo.environment["BEETCODE_LIVE_QWEN4_AGENT"] == "1" else {

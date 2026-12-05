@@ -12,13 +12,14 @@ enum WorkspaceHistory {
     static let maxCharacters = 1_600
 
     /// Sessions belonging to this workspace folder, newest first, capped.
-    /// Reads through the store's TTL cache so a run never pays a
-    /// decrypt-every-file pass for the digest.
+    /// The folder match runs on the store's summary index, so only the
+    /// sessions that make the cut are decoded in full.
     static func sessions(workspacePath: String, store: SessionStore = .shared) -> [SessionRecord] {
-        Array(store.cachedAll()
+        store.summaries()
             .filter { $0.workspacePath == workspacePath }
             .sorted { $0.updatedAt > $1.updatedAt }
-            .prefix(maxSessions))
+            .prefix(maxSessions)
+            .compactMap { store.load(id: $0.id) }
     }
 
     /// System-prompt section summarizing earlier work in this folder, or nil

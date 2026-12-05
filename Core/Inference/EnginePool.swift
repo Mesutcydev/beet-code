@@ -23,6 +23,8 @@ actor EnginePool {
         var diskBytes: Int64
         var lastUsed: Date
         var format: CatalogModel.Format = .mlx
+        /// Context size the model was loaded with, so a restart keeps it.
+        var contextSize: Int? = nil
         /// Conservative reservation: projected lazy weight working set, raised
         /// to the measured helper-process footprint when GGUF reports more.
         var reservedBytes: UInt64 = 0
@@ -306,6 +308,7 @@ actor EnginePool {
             diskBytes: diskBytes,
             lastUsed: Date(),
             format: format,
+            contextSize: contextSize,
             reservedBytes: max(
                 MemoryAdvisor.projectedFootprint(
                     diskBytes: diskBytes,
@@ -371,6 +374,12 @@ actor EnginePool {
               let configurable = engines[id] as? any NativeToolConfigurable
         else { return }
         configurable.configureNativeTools(tools)
+    }
+
+    /// Primes the active local engine's prompt cache (see `SystemPrefixPriming`).
+    func primeActiveSystemPrefix(_ system: String, maxTokens: Int?) async {
+        await (activeEngine as? any SystemPrefixPriming)?.primeSystemPrefix(
+            system, maxTokens: maxTokens)
     }
 
     // MARK: Generation routing
@@ -500,6 +509,28 @@ actor EnginePool {
         activeModelID = nil
         pressureModelID = nil
         lastContextPressureLevel = .none
+    }
+
+    /// Restarts the active local model after its server stopped answering: the
+    /// engine is unloaded and the same model is activated again, with the
+    /// context size it was first loaded with. False when no local model is
+    /// active or the reload is refused.
+    func recoverFromStall() async -> Bool {
+        guard let modelID = activeModelID, let resident = residents[modelID] else {
+            return false
+        }
+        Log.engine.info("Restarting stalled local model: \(modelID, privacy: .public)")
+        await unloadActive()
+        do {
+            try await activate(
+                directory: resident.directory, modelID: modelID,
+                diskBytes: resident.diskBytes, format: resident.format,
+                contextSize: resident.contextSize)
+            return true
+        } catch {
+            Log.engine.error("Local model restart failed: \(String(describing: error), privacy: .public)")
+            return false
+        }
     }
 
     /// Unloads every resident model (app quit / deactivate-all).

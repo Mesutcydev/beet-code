@@ -250,6 +250,10 @@ public protocol LLMEngine: AnyObject, Sendable {
 
     func unload() async
 
+    /// Restarts the active model after it stopped answering. Returns false when
+    /// the engine cannot restart itself (remote providers, test doubles).
+    func recoverFromStall() async -> Bool
+
     func reset() async
 
     /// Replaces canonical history after semantic compaction. GGUF keeps its
@@ -295,6 +299,8 @@ public protocol LLMEngine: AnyObject, Sendable {
 }
 
 extension LLMEngine {
+    public func recoverFromStall() async -> Bool { false }
+
     /// Memory-pressure response: free caches. Default: nothing (engines that
     /// maintain caches override this).
     func clearCaches() async {}

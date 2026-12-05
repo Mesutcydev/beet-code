@@ -91,6 +91,16 @@ struct ChatView: View {
         }
     }
 
+    /// The model the user ran last, when it is installed and nothing is loaded.
+    /// Offered as one key on the launch screen; it is never loaded on its own.
+    private var resumeModel: CatalogModel? {
+        guard !homeStatusIsLive,
+              let id = appState.preferences.current.lastModelID,
+              let model = ModelCatalog.model(id: id),
+              appState.modelStore.isInstalled(catalogModel: model) else { return nil }
+        return model
+    }
+
     /// The hero rests 112 above the middle; short windows drop its subtitle.
     private var home: some View {
         VStack(spacing: 0) {
@@ -98,7 +108,9 @@ struct ChatView: View {
             HyHomeHero(compact: compact, short: short,
                        needsModel: !homeStatusIsLive,
                        status: homeStatus,
-                       workspace: controller.workspaceURL?.lastPathComponent)
+                       workspace: controller.workspaceURL?.lastPathComponent,
+                       resume: resumeModel,
+                       onResume: { model in Task { await appState.activate(model: model) } })
             Spacer().frame(height: max(0, paneHeight / 2 + (short ? 96 : 112)))
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -563,24 +575,21 @@ struct ChatView: View {
 
 }
 
-/// Spotlight's start screen: a sparkle in the accent, one question, one line.
+/// Field Unit start screen: the logo tile, one question, and an LCD readout
+/// that reports what the unit can actually do right now.
 private struct HyHomeHero: View {
     let compact: Bool
     let short: Bool
     let needsModel: Bool
     let status: String
     let workspace: String?
+    var resume: CatalogModel? = nil
+    var onResume: (CatalogModel) -> Void = { _ in }
     var body: some View {
-        VStack(spacing: 8) {
+        VStack(spacing: 12) {
             if !short {
-                // ponytail: static on purpose. A repeatForever breath here ran
-                // the window at 120 Hz while idle and leaked into the
-                // surrounding hyDepth transition (scale/opacity/blur forever).
-                Image(systemName: "sparkle")
-                    .font(.system(size: 28, weight: .regular))
-                    .foregroundStyle(Hy.accent)
-                    .frame(height: 32)
-                    .accessibilityHidden(true)
+                FieldLogoTile(size: 52)
+                FieldPrint(text: "Vamp Assistant", color: Hy.text2)
             }
             Text("What should we build?")
                 .font(.system(size: compact ? Hy.TypeScale.title : Hy.TypeScale.hero, weight: .semibold))
@@ -590,34 +599,61 @@ private struct HyHomeHero: View {
                 .fixedSize(horizontal: false, vertical: true)
                 .accessibilityAddTraits(.isHeader)
                 .accessibilityIdentifier("welcome-wordmark")
-            if !short {
-                Text(subtitle)
-                    .font(.system(size: 13))
-                    .foregroundStyle(needsModel && status.contains("failed") ? Hy.bad : Hy.text2)
-                    .multilineTextAlignment(.center)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            if needsModel && !status.hasPrefix("Loading") {
-                Button {
-                    NotificationCenter.default.post(name: .openModelManager, object: nil)
-                } label: {
-                    Label("Choose a model", systemImage: "cpu")
+            if !short { display }
+            if needsModel && !loading {
+                HStack(spacing: 8) {
+                    if let resume {
+                        Button { onResume(resume) } label: {
+                            Label("Load \(resume.displayName)", systemImage: "arrow.clockwise")
+                                .font(.system(size: 13, weight: .semibold))
+                                .padding(.horizontal, 14)
+                                .frame(height: 32)
+                        }
+                        .buttonStyle(FieldKeyStyle(tone: .signal))
+                        .help("Load the model you used last")
+                    }
+                    Button {
+                        NotificationCenter.default.post(name: .openModelManager, object: nil)
+                    } label: {
+                        Label("Choose a model", systemImage: "cpu")
+                            .font(.system(size: 13, weight: .semibold))
+                            .padding(.horizontal, 14)
+                            .frame(height: 32)
+                    }
+                    .buttonStyle(FieldKeyStyle(tone: resume == nil ? .signal : .key))
+                    .help("Pick the model that runs your next message")
                 }
-                .buttonStyle(HyButtonStyle(kind: .tint))
-                .help("Pick the model that runs your next message")
-                .padding(.top, 8)
+                .padding(.top, 4)
             }
         }
         .padding(.horizontal, 24)
         .frame(maxWidth: 560)
     }
 
-    private var subtitle: String {
-        if needsModel {
-            return status.hasPrefix("Loading") ? status : (status.contains("failed") ? status : "Choose a model, then start a chat here.")
+    private var loading: Bool { status.hasPrefix("Loading") }
+    private var failed: Bool { status.contains("failed") }
+
+    /// The LCD: status LED and word on the left, the project on the right.
+    private var display: some View {
+        HStack(spacing: 10) {
+            if loading {
+                FieldScanner(segments: 5, height: 6, lit: Hy.accent, off: Hy.displayOff).frame(width: 44)
+            } else {
+                FieldLED(color: failed ? Hy.bad : Hy.led, lit: failed || !needsModel)
+            }
+            FieldPrint(text: status, color: failed ? Hy.bad : Hy.displayInk)
+                .truncationMode(.tail)
+            Spacer(minLength: 12)
+            FieldPrint(text: workspace ?? "No project", color: Hy.displayDim)
+                .truncationMode(.middle)
         }
-        if let workspace { return "Pick up a chat, or start one in \(workspace)." }
-        return "Pick up a chat, or start one here."
+        .padding(.horizontal, 14)
+        .frame(height: 36)
+        .frame(maxWidth: 420)
+        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Hy.display))
+        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Hy.keyRim, lineWidth: 1))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("\(status). Project: \(workspace ?? "none")")
     }
 }
 

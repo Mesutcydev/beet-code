@@ -112,6 +112,21 @@ final class FakeLLMEngine: LLMEngine, NativeToolConfigurable, @unchecked Sendabl
         withLock { recordedTurns }
     }
 
+    /// Simulates a restartable local model: `recoverFromStall` counts the
+    /// attempt and succeeds only when `recoverable` is set.
+    var recoverable = false
+    private var recoveryCount = 0
+    var recoveryCallCount: Int {
+        withLock { recoveryCount }
+    }
+
+    func recoverFromStall() async -> Bool {
+        withLock {
+            recoveryCount += 1
+            return recoverable
+        }
+    }
+
     var configuredNativeToolNames: [String] {
         withLock { configuredNativeTools.map(\.name) }
     }

@@ -243,8 +243,8 @@ final class SettingsStoreTests: XCTestCase {
         defaults.set(true, forKey: "appearanceDefaultMigration.v1")
         let store = SettingsStore(defaults: defaults, persistentDomainName: suite)
         XCTAssertEqual(store.appearance, .dark)
-        // The implicit Graphite default moves to the hybrid System accent once.
-        XCTAssertEqual(store.accentPalette, .system)
+        // The implicit Graphite default moves to System, then to Signal, once.
+        XCTAssertEqual(store.accentPalette, .signal)
         XCTAssertEqual(SettingsStore(defaults: defaults, persistentDomainName: suite).appearance, .dark)
     }
 
@@ -270,7 +270,7 @@ final class SettingsStoreTests: XCTestCase {
 
         XCTAssertEqual(store.appearance, .system)
         XCTAssertEqual(store.textSize, .comfortable)
-        XCTAssertEqual(store.accentPalette, .system)
+        XCTAssertEqual(store.accentPalette, .signal)
         XCTAssertFalse(store.computerControlEnabled)
         XCTAssertFalse(store.remoteMacControlEnabled)
         XCTAssertFalse(store.remoteMacUnlockEnabled)

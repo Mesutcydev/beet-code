@@ -45,21 +45,28 @@ struct RemoteShareSheet: View {
             .sheet(item: $downloadedFile) { item in RemoteActivityView(items: [item.url]) }
             .overlay(alignment: .bottom) {
                 if let confirmation {
-                    Text(confirmation).font(.subheadline.weight(.semibold)).foregroundStyle(.white)
-                        .padding(.horizontal, 15).padding(.vertical, 10)
-                        .background(Color.black.opacity(0.84), in: Capsule())
-                        .padding(.bottom, 18)
-                        .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
-                        .task(id: confirmation) {
-                            try? await Task.sleep(for: .seconds(3))
-                            guard !Task.isCancelled else { return }
-                            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { self.confirmation = nil }
-                        }
+                    HStack(spacing: 8) {
+                        RemoteSignal(color: RemoteInstrument.signalMint, isActive: false)
+                        Text(confirmation)
+                            .font(.footnote.weight(.semibold))
+                            .foregroundStyle(.white)
+                    }
+                    .padding(.horizontal, 16)
+                    .padding(.vertical, 11)
+                    .background(Color(red: 0.08, green: 0.085, blue: 0.10), in: Capsule())
+                    .overlay { Capsule().strokeBorder(Color.white.opacity(0.16), lineWidth: 0.75) }
+                    .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
+                    .padding(.bottom, 18)
+                    .transition(reduceMotion ? .opacity : .move(edge: .bottom).combined(with: .opacity))
+                    .task(id: confirmation) {
+                        try? await Task.sleep(for: .seconds(3))
+                        guard !Task.isCancelled else { return }
+                        withAnimation(reduceMotion ? nil : RemoteInstrument.snappy) { self.confirmation = nil }
+                    }
                 }
             }
-            .animation(reduceMotion ? nil : .easeOut(duration: 0.2), value: confirmation)
+            .animation(reduceMotion ? nil : RemoteInstrument.motion, value: confirmation)
             .sensoryFeedback(.success, trigger: confirmation)
-            .toolbarBackground(BeetTheme.background(appearance).opacity(0.92), for: .navigationBar)
         }
     }
 
@@ -94,7 +101,7 @@ struct ClipboardSharingSection: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             RemoteSectionLabel(title: "CLIPBOARD")
-            (typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 1)) : AnyLayout(HStackLayout(spacing: 1))) {
+            (typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))) {
                 ShareActionButton(title: "Paste from Mac", symbol: "arrow.down.doc", appearance: appearance) {
                     Task {
                         if let text = await store.copyMacClipboard() {
@@ -127,11 +134,11 @@ struct ShareActionButton: View {
                 Image(systemName: symbol).font(.title3.weight(.semibold)).foregroundStyle(BeetTheme.accentBright)
                 Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(RemoteInstrument.ink)
             }
-            .frame(maxWidth: .infinity, minHeight: 64, alignment: .leading).padding(.horizontal, 13)
-            .background(BeetTheme.surface(appearance), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 6, style: .continuous).stroke(BeetTheme.line(appearance).opacity(0.8), lineWidth: 0.75) }
+            .frame(maxWidth: .infinity, minHeight: 74, alignment: .leading)
+            .padding(14)
+            .remoteFaceplate(radius: 16)
         }
-        .buttonStyle(RemotePressButtonStyle())
+        .buttonStyle(VampScalePressStyle(scale: 0.96))
     }
 }
 
@@ -162,9 +169,11 @@ struct FileSharingSection: View {
                     ForEach(store.sharedFiles) { file in
                         Button { onDownload(file) } label: { RemoteSharedFileRow(file: file) }
                             .buttonStyle(RemotePressButtonStyle())
-                        if file.id != store.sharedFiles.last?.id { Divider().overlay(BeetTheme.line(appearance)).padding(.leading, 48) }
+                        if file.id != store.sharedFiles.last?.id { VampHairline().padding(.leading, 56) }
                     }
                 }
+                .remoteFaceplate(radius: 16)
+                .clipShape(RoundedRectangle(cornerRadius: 16, style: .continuous))
 
             }
         }

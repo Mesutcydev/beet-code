@@ -61,47 +61,27 @@ struct RemoteAdvancedAccessBank: View {
 
   var body: some View {
     let layout = dynamicTypeSize.isAccessibilitySize
-      ? AnyLayout(VStackLayout(spacing: 1))
-      : AnyLayout(HStackLayout(spacing: 1))
+      ? AnyLayout(VStackLayout(spacing: 8))
+      : AnyLayout(HStackLayout(spacing: 8))
 
-    return VStack(alignment: .leading, spacing: 6) {
+    return VStack(alignment: .leading, spacing: 8) {
       layout {
-        // Both flags reach the Mac's permission gate as `fullAccess || autoMode`
-        // (AgentSessionController.effectiveFullAccess), so Auto mode on its own
-        // already runs uninterrupted. The hints say so rather than implying that
-        // Full Access off still means "you will be asked".
         accessKey(title: "Auto mode", isOn: $autoMode,
                   hint: "Runs the task without pausing for your approval.")
         accessKey(title: "Full access", isOn: $fullAccess,
                   hint: "Runs without approval prompts, including file writes and commands.")
       }
-      .padding(3)
-      .background(
-        RemoteInstrument.housing,
-        in: RoundedRectangle(cornerRadius: 7, style: .continuous)
-      )
-      .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-      .overlay {
-        RoundedRectangle(cornerRadius: 7, style: .continuous)
-          .strokeBorder(RemoteInstrument.chassisEdge, lineWidth: 1)
-          .allowsHitTesting(false)
-      }
 
-      // Two independent-looking keys implied a graduated model, but the Mac
-      // gates on `fullAccess || autoMode`, so Auto mode alone already runs
-      // uninterrupted — and Auto mode is on by default. State the effective
-      // policy rather than letting "FULL ACCESS / OFF" imply restraint.
       Text(autoMode || fullAccess
            ? "This run skips approval prompts."
            : "Your Mac's approval settings apply.")
-        .font(.caption2)
+        .font(.caption2.monospaced())
         .foregroundStyle(autoMode || fullAccess
                          ? RemoteInstrument.orange : RemoteInstrument.secondaryInk)
         .fixedSize(horizontal: false, vertical: true)
         .frame(maxWidth: .infinity, alignment: .leading)
-        // Without this the line sits 12pt off the next row's micro-label and
-        // the two read as one block.
-        .padding(.bottom, 6)
+        .padding(.horizontal, 2)
+        .padding(.bottom, 4)
     }
   }
 
@@ -110,34 +90,28 @@ struct RemoteAdvancedAccessBank: View {
       UISelectionFeedbackGenerator().selectionChanged()
       isOn.wrappedValue.toggle()
     } label: {
-      HStack(spacing: 9) {
-        VStack(alignment: .leading, spacing: 2) {
+      HStack(spacing: 10) {
+        VStack(alignment: .leading, spacing: 3) {
           Text(title.uppercased())
-            .font(.caption.monospaced().weight(.semibold))
-            .tracking(0.45)
+            .font(.caption2.monospaced().weight(.bold))
+            .tracking(0.6)
             .lineLimit(1)
             .minimumScaleFactor(0.82)
           Text(isOn.wrappedValue ? "ON" : "OFF")
-            .font(.caption2.monospaced().weight(.medium))
+            .font(.caption2.monospaced().weight(.semibold))
             .foregroundStyle(isOn.wrappedValue ? RemoteInstrument.orange : RemoteInstrument.secondaryInk)
         }
         Spacer(minLength: 4)
-        InstrumentIndicator(
-          color: RemoteInstrument.orange,
-          visible: isOn.wrappedValue,
-          width: 14,
-          height: 2
-        )
+        RemoteSignal(color: isOn.wrappedValue ? RemoteInstrument.orange : RemoteInstrument.tertiaryInk,
+                     isActive: isOn.wrappedValue)
       }
-      .padding(.horizontal, 12)
-      .frame(maxWidth: .infinity, minHeight: dynamicTypeSize.isAccessibilitySize ? 58 : 50)
-      .contentShape(Rectangle())
+      .padding(.horizontal, 13)
+      .frame(maxWidth: .infinity, minHeight: dynamicTypeSize.isAccessibilitySize ? 58 : 52)
+      .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
     }
-    .buttonStyle(RemoteKeyButtonStyle(isSelected: isOn.wrappedValue))
+    .buttonStyle(RemoteKeyButtonStyle(isSelected: isOn.wrappedValue, radius: 14))
     .accessibilityLabel(title)
     .accessibilityValue(isOn.wrappedValue ? "On" : "Off")
-    // ponytail: it behaves as a switch, so announce it as one. `.isSelected`
-    // made VoiceOver read a two-state control as a plain selected button.
     .accessibilityAddTraits(.isToggle)
     .accessibilityHint(hint)
   }
@@ -330,7 +304,7 @@ struct StartSessionSheet: View {
                 RemoteConfigurationRow(title: "Model") {
                   HStack(spacing: 8) {
                     Text(selectedModelName)
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                    Image(systemName: "chevron.right").font(.caption2.weight(.bold)).foregroundStyle(RemoteInstrument.secondaryInk)
                   }
                 }
               }
@@ -347,6 +321,8 @@ struct StartSessionSheet: View {
                 }
               }
           }
+          .padding(.horizontal, 14)
+          .remoteFaceplate(radius: 18)
 
           DisclosureGroup(isExpanded: $showAdvanced) {
             VStack(alignment: .leading, spacing: 16) {
@@ -387,7 +363,7 @@ struct StartSessionSheet: View {
       }
       .scrollContentBackground(.hidden)
       .scrollDismissesKeyboard(.interactively)
-      .background(BeetTheme.background(appearance))
+      .background { RemoteBackdrop() }
       .safeAreaInset(edge: .bottom, spacing: 0) {
         startDeck
       }
@@ -398,8 +374,6 @@ struct StartSessionSheet: View {
         ToolbarItem(placement: .cancellationAction) { Button("Cancel") { dismiss() } }
           .vampUtilityAction()
       }
-      .toolbarBackground(BeetTheme.background(appearance), for: .navigationBar)
-      .toolbarBackground(.visible, for: .navigationBar)
       .sheet(item: $consoleComputer) { computer in
         RemoteBotConsoleView(store: store, computer: computer)
       }
@@ -504,11 +478,11 @@ struct StartSessionSheet: View {
         .accessibilityLabel("Start session")
         .accessibilityIdentifier("remote.start.submit")
     }
-    .padding(.horizontal, horizontalSizeClass == .compact ? 16 : 20).padding(.vertical, 10)
+    .padding(.horizontal, horizontalSizeClass == .compact ? 16 : 20).padding(.vertical, 12)
     .frame(maxWidth: 720).frame(maxWidth: .infinity)
-    .background(RemoteInstrument.header)
-    .overlay(alignment: .top) { VampHairline() }
-    .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: canStart)
+    .background(.ultraThinMaterial)
+    .overlay(alignment: .top) { VampHairline().opacity(0.7) }
+    .animation(reduceMotion ? nil : RemoteInstrument.snappy, value: canStart)
   }
 
   private var startHint: String? {

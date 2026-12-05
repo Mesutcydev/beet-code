@@ -6,15 +6,16 @@ private struct RemoteInlineNotice: View {
     let title: String
     let detail: String
     var actionTitle: String?
+    var isEmbedded = false
     var action: (() -> Void)?
     var body: some View {
         if let action {
             Button(action: action) {
-                RemoteNoticeLabel(title: title, detail: detail, actionTitle: actionTitle)
+                RemoteNoticeLabel(title: title, detail: detail, actionTitle: actionTitle, isEmbedded: isEmbedded)
             }
             .buttonStyle(RemotePressButtonStyle())
         } else {
-            RemoteNoticeLabel(title: title, detail: detail)
+            RemoteNoticeLabel(title: title, detail: detail, isEmbedded: isEmbedded)
         }
     }
 }
@@ -70,6 +71,7 @@ struct RemoteBotsView: View {
                             title: "Mac unreachable",
                             detail: "Bots run on your Mac. Reconnect to start or steer a run.",
                             actionTitle: "Retry",
+                            isEmbedded: true,
                             action: { Task { await store.connectSaved() } })
                             .listRowInsets(EdgeInsets())
                     }
@@ -79,6 +81,7 @@ struct RemoteBotsView: View {
                             title: "Some bot data didn't load",
                             detail: notice,
                             actionTitle: "Retry",
+                            isEmbedded: true,
                             action: { Task { try? await store.refresh() } })
                             .listRowInsets(EdgeInsets())
                     }
@@ -106,7 +109,7 @@ struct RemoteBotsView: View {
                 }
             }
             .scrollContentBackground(.hidden)
-            .background(BeetTheme.background(appearance))
+            .background { RemoteBackdrop() }
             .refreshable { try? await store.refresh() }
             .navigationTitle("Bots")
             .navigationBarTitleDisplayMode(.inline)
@@ -121,8 +124,6 @@ struct RemoteBotsView: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }.vampUtilityAction()
             }
-            .toolbarBackground(BeetTheme.background(appearance).opacity(0.94), for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 Color.clear.frame(height: 10)
                     .allowsHitTesting(false)
@@ -145,17 +146,14 @@ struct RemoteBotsView: View {
     }
 
     private var workflowPanel: some View {
-        VStack(alignment: .leading, spacing: 10) {
+        VStack(alignment: .leading, spacing: 11) {
             HStack(spacing: 8) {
-                Rectangle().fill(RemoteInstrument.orange).frame(width: 3, height: 12)
-                    .accessibilityHidden(true)
+                RemoteSignal(color: RemoteInstrument.orange, isActive: store.isConnected)
                 VampMicroLabel(title: "Adaptive workflow")
             }
-            .padding(.leading, 12)
-            Text("Describe an outcome and the bots divide the work between them.")
+            Text("Describe an outcome and the specialist bots divide the work between them.")
                 .font(.caption)
-                .foregroundStyle(BeetTheme.secondaryText(appearance))
-                .padding(.leading, 12)
+                .foregroundStyle(RemoteInstrument.secondaryInk)
             if !store.startModels.isEmpty {
                 Picker("Model", selection: $selectedModelID) {
                     if selectedModelID.isEmpty { Text("Choose model").tag("") }
@@ -165,14 +163,14 @@ struct RemoteBotsView: View {
                 .contentShape(Rectangle())
                 .accessibilityLabel("Model for the workflow")
             }
-            TextField("Describe the complete outcome", text: $workflowPrompt, prompt: Text("Describe the complete outcome").foregroundStyle(RemoteInstrument.ink.opacity(0.58)), axis: .vertical)
+            TextField("Describe the complete outcome", text: $workflowPrompt, prompt: Text("Describe the complete outcome").foregroundStyle(RemoteInstrument.secondaryInk), axis: .vertical)
                 .lineLimit(2...4)
                 .textFieldStyle(.plain)
                 .padding(12)
-                .remoteRecess()
+                .remoteRecess(radius: 12)
             Button {
                 let prompt = workflowPrompt
-                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
                 Task {
                     if await store.orchestrateBots(modelID: selectedModelID, prompt: prompt) {
                         workflowPrompt = ""
@@ -181,15 +179,14 @@ struct RemoteBotsView: View {
                 }
             } label: {
                 Text("Orchestrate")
-                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(maxWidth: .infinity)
             }
-            .buttonStyle(RemotePrimaryButtonStyle(alignment: .leading))
+            .buttonStyle(RemotePrimaryButtonStyle())
             .controlSize(.large)
             .disabled(!canOrchestrate)
             .accessibilityHint(store.isConnected ? "" : "Connect to your Mac first")
         }
-        .padding(12)
-        .remoteFaceplate()
+        .padding(.vertical, 6)
     }
 }
 
@@ -300,9 +297,7 @@ struct RemoteBotDetailView: View {
         }
         .navigationTitle(profile.name)
         .navigationBarTitleDisplayMode(.inline)
-            .remoteNavigationChrome()
-        .toolbarBackground(BeetTheme.background(appearance).opacity(0.94), for: .navigationBar)
-        .toolbarBackground(.visible, for: .navigationBar)
+        .remoteNavigationChrome()
         .fullScreenCover(isPresented: $showStartChat, onDismiss: openDeferredChat) {
             StartSessionSheet(store: store, initialBotID: RemoteBotProfile.resolvedID(profile.id) ?? "") { sessionID in
                 deferredChatSessionID = sessionID
@@ -614,9 +609,14 @@ private struct SpecialistIndexMark: View {
 
     var body: some View {
         Text(String(format: "%02d", (RemoteBotProfile.profiles.firstIndex(where: { $0.id == profile.id }) ?? 0) + 1))
-            .font(.system(.subheadline, design: .monospaced, weight: .medium))
-            .foregroundStyle(RemoteInstrument.secondaryInk)
-            .frame(minWidth: 30, minHeight: 44, alignment: .topLeading)
+            .font(.system(.caption, design: .monospaced, weight: .bold))
+            .foregroundStyle(BeetTheme.accentBright)
+            .frame(width: 34, height: 34)
+            .background(RemoteInstrument.recess, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(RemoteInstrument.seam.opacity(0.65), lineWidth: 0.75)
+            }
             .accessibilityHidden(true)
     }
 }

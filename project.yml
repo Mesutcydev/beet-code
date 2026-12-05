@@ -66,6 +66,10 @@ targets:
               --destination "$TARGET_BUILD_DIR/$UNLOCALIZED_RESOURCES_FOLDER_PATH/Runtimes" \
               --identity "$EXPANDED_CODE_SIGN_IDENTITY"
           fi
+      - name: Sign Sparkle helpers with Developer ID
+        basedOnDependencyAnalysis: false
+        script: |
+          bash "$PROJECT_DIR/scripts/sign-sparkle-helpers.sh"
     info:
       path: App/Info.plist
       properties:
@@ -88,8 +92,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.beetcode.app
         PRODUCT_NAME: "Vamp Assistant"
         PRODUCT_MODULE_NAME: BeetCode
-        MARKETING_VERSION: "0.10.61"
-        CURRENT_PROJECT_VERSION: "140"
+        MARKETING_VERSION: "0.10.62"
+        CURRENT_PROJECT_VERSION: "141"
         GENERATE_INFOPLIST_FILE: NO
         ENABLE_APP_SANDBOX: NO
         # Beet Code must launch developer tools and operate on explicitly
@@ -227,8 +231,8 @@ targets:
         PRODUCT_BUNDLE_IDENTIFIER: com.beetcode.remote.ios
         PRODUCT_NAME: "Vamp Companion"
         PRODUCT_MODULE_NAME: BeetCodeRemoteIOS
-        MARKETING_VERSION: "0.10.66"
-        CURRENT_PROJECT_VERSION: "154"
+        MARKETING_VERSION: "0.10.67"
+        CURRENT_PROJECT_VERSION: "155"
         CODE_SIGN_ENTITLEMENTS: iOSApp/BeetCodeRemote.entitlements
         GENERATE_INFOPLIST_FILE: NO
         INFOPLIST_FILE: iOSApp/Info.plist

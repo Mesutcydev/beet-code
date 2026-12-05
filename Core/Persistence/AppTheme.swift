@@ -12,6 +12,9 @@ import Foundation
 /// Foundation-only (no SwiftUI) so the CLI target can compile this file;
 /// the SwiftUI swatch extension lives in App/Theme.swift.
 enum AccentPalette: String, CaseIterable, Codable, Identifiable, Sendable {
+    /// Field Unit signal orange, the house accent. The one palette whose fill
+    /// carries DARK ink (white on #FF5A1F is 2.9:1), see `carriesDarkInk`.
+    case signal
     /// Follows the macOS accent colour (blue #0A84FF unless the user changed it).
     case system
     case graphite
@@ -25,10 +28,13 @@ enum AccentPalette: String, CaseIterable, Codable, Identifiable, Sendable {
 
     /// Explicit order — this is the swatch order in Settings, not source order.
     static let allCases: [AccentPalette] = [
-        .system, .graphite, .beetRed, .rose, .amber, .forest, .ocean, .indigo, .violet,
+        .signal, .system, .graphite, .beetRed, .rose, .amber, .forest, .ocean, .indigo, .violet,
     ]
 
     var id: String { rawValue }
+
+    /// Text and glyphs on this palette's fill are near-black, not white.
+    var carriesDarkInk: Bool { self == .signal }
 
     struct Hexes: Sendable, Equatable {
         var accentLight: UInt32
@@ -39,6 +45,7 @@ enum AccentPalette: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var label: String {
         switch self {
+        case .signal: "Signal"
         case .system: "System"
         case .graphite: "Graphite"
         case .beetRed: "Beet"
@@ -53,6 +60,11 @@ enum AccentPalette: String, CaseIterable, Codable, Identifiable, Sendable {
 
     var hexes: Hexes {
         switch self {
+        case .signal:
+            // Fill stays #FF5A1F in both appearances; the bright steps are
+            // the FOREGROUND oranges (4.6:1 on #E8E7E3, 6.4:1 on #111111).
+            Hexes(accentLight: 0xFF5A1F, accentDark: 0xFF5A1F,
+                  brightLight: 0xB3390A, brightDark: 0xFF7A45)
         case .system:
             Hexes(accentLight: 0x007AFF, accentDark: 0x0A84FF,
                   brightLight: 0x0062CC, brightDark: 0x409CFF)

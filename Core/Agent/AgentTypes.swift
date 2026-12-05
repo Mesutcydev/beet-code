@@ -31,6 +31,16 @@ struct GuardrailNotice: Sendable, Equatable {
     let detail: String
 }
 
+/// What the UI needs to know while a local model is slow, stalled or restarting.
+enum LocalModelStatus: Sendable, Equatable {
+    /// No output for `seconds`; `freeMemoryGB` explains a slow disk-backed model.
+    case slow(seconds: Int, freeMemoryGB: Double?)
+    /// Still no output after `seconds`; the app restarts the model if this continues.
+    case stalled(seconds: Int)
+    /// The model is being restarted and this turn is replayed once.
+    case recovering
+}
+
 /// Events the agent loop emits to the UI. The UI reacts; it never drives the
 /// loop's internals.
 enum AgentEvent: Sendable, Equatable {
@@ -66,6 +76,8 @@ enum AgentEvent: Sendable, Equatable {
     case planProposed(String)
     /// The task state machine advanced.
     case phaseChanged(AgentPhase)
+    /// A local model is slow, stalled, or being restarted for this turn.
+    case modelStatus(LocalModelStatus)
     /// The user redirected the current turn. The loop keeps running with this
     /// instruction as the next user message.
     case userSteered(String)

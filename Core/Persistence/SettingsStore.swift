@@ -186,7 +186,7 @@ final class SettingsStore: ObservableObject {
             DefaultsKeys.planMode: false,
             DefaultsKeys.agentMode: AgentMode.auto.rawValue,
             DefaultsKeys.appearance: AppAppearance.system.rawValue,
-            DefaultsKeys.accentPalette: AccentPalette.system.rawValue,
+            DefaultsKeys.accentPalette: AccentPalette.signal.rawValue,
             DefaultsKeys.textSize: AppTextSize.comfortable.rawValue,
             // The registered default MUST match the getter's fallback: a
             // registered default is returned by string(forKey:) as a VALUE
@@ -246,6 +246,16 @@ final class SettingsStore: ObservableObject {
             defaults.set(true, forKey: "hybrid.accent-default.v1")
         }
 
+        // Field Unit makes signal orange the house accent. Move the implicit
+        // System default once; any other palette the user picked stays.
+        if defaults.object(forKey: "fieldunit.accent-default.v1") == nil {
+            let stored = defaults.string(forKey: DefaultsKeys.accentPalette)
+            if stored == nil || stored == AccentPalette.system.rawValue {
+                defaults.set(AccentPalette.signal.rawValue, forKey: DefaultsKeys.accentPalette)
+            }
+            defaults.set(true, forKey: "fieldunit.accent-default.v1")
+        }
+
         // A previous build could leave Beet as the saved launch appearance.
         // Move that legacy default to native Dark once.
         if !appearanceMigrationApplied {
@@ -296,7 +306,7 @@ final class SettingsStore: ObservableObject {
     var accentPalette: AccentPalette {
         get {
             AccentPalette(rawValue: defaults.string(forKey: DefaultsKeys.accentPalette)
-                ?? AccentPalette.system.rawValue) ?? .system
+                ?? AccentPalette.signal.rawValue) ?? .signal
         }
         set {
             defaults.set(newValue.rawValue, forKey: DefaultsKeys.accentPalette)

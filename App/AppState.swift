@@ -66,11 +66,8 @@ final class AppState: ObservableObject {
     @Published var isSimulatorPanelOpen = false
     @Published var enginePhase: EnginePhase = .idle
     private var isUnloadingModel = false
-    @Published var currentFootprint: UInt64 = 0
     @Published var availableBudget: UInt64 = 0
     @Published var lastEngineStats = EngineStats()
-    @Published var sessionUsage = SessionUsage()
-    private var lastUsageSerial: UInt64 = 0
 
     private var pressureCoordinator: MemoryPressureCoordinator?
     private var statsTask: Task<Void, Never>?
@@ -306,10 +303,6 @@ final class AppState: ObservableObject {
         sessions.activeCodexReasoningEffortHandler = { [weak self] in
             guard let self, self.isCodexActive, let modelID = self.activeCodexModelID else { return nil }
             return self.preferences.codexReasoningEffort(modelID: modelID)
-        }
-        sessions.onSessionReset = { [weak self] in
-            self?.sessionUsage = SessionUsage()
-            self?.lastUsageSerial = 0
         }
         // The loop compacts against the engine's REAL launched window (GGUF
         // fits ctx to RAM), falling back to the catalog window for engines
@@ -1117,7 +1110,11 @@ final class AppState: ObservableObject {
 
     // MARK: Launch restore (Phase 3.1)
 
-    /// One-time sweep of checkpoint pin refs left behind by deleted sessions
+    /// Key for the last completed checkpoint sweep, and how often it may run.
+    private static let checkpointSweepDefaultsKey = "checkpointSweep.lastRunAt"
+    private static let checkpointSweepInterval: TimeInterval = 24 * 60 * 60
+
+    /// Sweep of checkpoint pin refs left behind by deleted sessions
     /// or by a crash between snapshot and session save. Deferred until no run
     /// is active: a freshly created pin whose checkpoint has not been
     /// persisted yet must never be mistaken for an orphan. Runs off the main
@@ -1125,6 +1122,14 @@ final class AppState: ObservableObject {
     /// exists survive even though their names were never recorded.
     private func sweepOrphanedCheckpointRefs() {
         guard !Self.isTestHost else { return }
+        // Throttled to once a day. The sweep reads every saved session and
+        // spawns git once per workspace, which cost seconds of CPU on each
+        // launch, before the window was idle.
+        let defaultsKey = Self.checkpointSweepDefaultsKey
+        if let last = UserDefaults.standard.object(forKey: defaultsKey) as? Date,
+           Date().timeIntervalSince(last) < Self.checkpointSweepInterval {
+            return
+        }
         Task { @MainActor [weak self] in
             while let self, self.sessions.isRunning {
                 try? await Task.sleep(for: .seconds(5))
@@ -1149,6 +1154,7 @@ final class AppState: ObservableObject {
                         workspacePath: path,
                         referencedTreeSHAs: referenced)
                 }
+                UserDefaults.standard.set(Date(), forKey: defaultsKey)
             }
         }
     }
@@ -1170,18 +1176,11 @@ final class AppState: ObservableObject {
             sessions.newSession()
         }
 
-        // Model: reload the last-used local model so the composer is ready
-        // right after relaunch. lastModelID was always persisted but never
-        // restored — after a crash or ⌘Q the user came back to a greyed-out
-        // Send button ("Choose a model to run") despite having used one
-        // minutes earlier. activate() runs the full guard chain (installed,
-        // complete, chat-role, MemoryAdvisor admission) and no-ops cleanly
-        // when any of it fails. Never under the test host: an auto-load
-        // would page real weights mid-suite.
-        if !Self.isTestHost {
-            restoreLastEngine(preferences)
-        }
-
+        // Models are never loaded at launch. Restoring the last-used model put
+        // its weights and tokenizer on the CPU before the first frame, and a
+        // relaunch should not spend memory the user did not ask for. The last
+        // model stays remembered in preferences; the user loads it from the
+        // model picker.
         // Downloads: manifest scan already populated paused states; resume
         // only when the user opted in. Never under a test host: the app's
         // real Application Support is live there, and an auto-resumed
@@ -1217,16 +1216,15 @@ final class AppState: ObservableObject {
         }
     }
 
-    /// The most recent app session bound to `workspacePath`, scanned OFF the
-    /// main actor. loadAll() opens and decrypts every session file, and this
-    /// path runs right after launch (only when the persisted id is missing or
-    /// stale), so a main-thread pass here beachballs a window that is already
-    /// on screen. Semantics are unchanged: the scan still covers the whole
-    /// library, it just no longer blocks drawing.
+    /// The most recent app session bound to `workspacePath`. Runs off the main
+    /// actor on the summary index, so only the winning record is decoded; the
+    /// old full-library decrypt happened right after launch.
     private nonisolated static func latestSession(in workspacePath: String) async -> SessionRecord? {
         await Task.detached(priority: .utility) {
-            SessionStore.shared.loadAll()
-                .first { $0.workspacePath == workspacePath && $0.source == .app }
+            SessionStore.shared.summaries()
+                .filter { $0.workspacePath == workspacePath && $0.source == .app }
+                .max { $0.updatedAt < $1.updatedAt }
+                .flatMap { SessionStore.shared.load(id: $0.id) }
         }.value
     }
 
@@ -1273,20 +1271,13 @@ final class AppState: ObservableObject {
         statsTask = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                // @Published emits in willSet, so writing an unchanged sample
-                // still invalidates every observer — and this loop runs
-                // forever at 2 Hz, idle or hidden. Compare before writing: on a
-                // stable machine the readout now publishes nothing until a
-                // value actually changes.
-                let footprint = MemoryAdvisor.processFootprint
-                if footprint != self.currentFootprint { self.currentFootprint = footprint }
-                let budget = MemoryAdvisor.availableBudget
+                // @Published emits in willSet, so every write invalidates the
+                // whole window through AppState. Write only on change, and
+                // quantize the free-memory budget to 64 MB: raw bytes drift on
+                // every sample while a model runs.
+                let budget = MemoryAdvisor.availableBudget & ~(UInt64(64 << 20) - 1)
                 if budget != self.availableBudget { self.availableBudget = budget }
                 let stats = await self.engine.stats
-                if stats.usageSerial > self.lastUsageSerial {
-                    self.lastUsageSerial = stats.usageSerial
-                    self.sessionUsage.add(prompt: stats.promptTokens, completion: stats.generatedTokens)
-                }
                 if stats != self.lastEngineStats { self.lastEngineStats = stats }
                 try? await Task.sleep(for: .seconds(2))
             }
@@ -1602,7 +1593,8 @@ final class AppState: ObservableObject {
         remoteNetworkMonitorTask?.cancel()
         remoteNetworkMonitorTask = Task { @MainActor [weak self] in
             while !Task.isCancelled {
-                try? await Task.sleep(for: .seconds(5))
+                // 15 s: each tick may probe the Tailscale CLI, so keep it infrequent.
+                try? await Task.sleep(for: .seconds(15))
                 guard let self, !Task.isCancelled else { return }
                 if self.settings.remoteSessionEnabled {
                     self.syncRemoteSessionHost()
@@ -1681,24 +1673,32 @@ final class AppState: ObservableObject {
     }
 
     private func startRemoteSessionHost(port: Int, allowLAN: Bool? = nil) async {
+        // This runs on every monitor tick, so only publish changed values:
+        // a same-value @Published write still re-renders every observer.
         do {
             try Task.checkCancellation()
+            let wasRunning = remoteSessionHost.isRunning
             try await remoteSessionHost.start(
                 port: port,
                 allowLAN: allowLAN ?? settings.remoteSessionAllowLAN)
             guard !Task.isCancelled else { return }
-            if codexAccount.models.isEmpty {
+            // Refresh the Codex catalog once, when the host first comes up.
+            // Re-running it on every tick spawns an app-server RPC each time
+            // for users who are not signed in to Codex (models stay empty).
+            if !wasRunning, codexAccount.models.isEmpty {
                 await codexAccount.refresh()
             }
-            remoteSessionRunning = remoteSessionHost.isRunning
-            remoteSessionError = nil
+            let running = remoteSessionHost.isRunning
+            if remoteSessionRunning != running { remoteSessionRunning = running }
+            if remoteSessionError != nil { remoteSessionError = nil }
             refreshRemoteSessionSnapshot()
         } catch is CancellationError {
             return
         } catch {
             guard !Task.isCancelled else { return }
-            remoteSessionRunning = false
-            remoteSessionError = error.localizedDescription
+            if remoteSessionRunning { remoteSessionRunning = false }
+            let message = error.localizedDescription
+            if remoteSessionError != message { remoteSessionError = message }
             refreshRemoteSessionSnapshot()
         }
     }
@@ -1744,46 +1744,6 @@ final class AppState: ObservableObject {
         if remotePairingExpiresAt != pairingExpiresAt { remotePairingExpiresAt = pairingExpiresAt }
         if remotePairedClientCount != pairedClientCount { remotePairedClientCount = pairedClientCount }
         if remoteNetworkKind != networkKind { remoteNetworkKind = networkKind }
-    }
-
-    private func restoreLastEngine(_ preferences: AppPreferences) {
-        switch preferences.lastEngineKind {
-        case "chatgpt":
-            if let modelID = preferences.lastCodexModelID, !modelID.isEmpty {
-                Task { await self.restoreCodex(modelID: modelID) }
-                Log.app.info("Auto-reloading ChatGPT account model \(modelID, privacy: .public)")
-                return
-            }
-        case "remote":
-            if let endpoint = preferences.lastRemoteEndpoint {
-                Task { await self.activateRemote(endpoint: endpoint) }
-                Log.app.info("Auto-reloading remote \(endpoint.effectiveDisplayName, privacy: .public)")
-                return
-            }
-        default:
-            break
-        }
-        if let modelID = preferences.lastModelID,
-           let catalog = ModelCatalog.model(id: modelID) {
-            Task { await self.activate(model: catalog) }
-            Log.app.info("Auto-reloading last model \(modelID, privacy: .public)")
-        }
-    }
-
-    private func restoreCodex(modelID: String) async {
-        await codexAccount.refresh()
-        let model = codexAccount.models.first { $0.id == modelID }
-            ?? CodexAccountCatalog.presets.first { $0.id == modelID }
-            ?? CodexModelProfile(
-                id: modelID,
-                displayName: modelID,
-                description: "",
-                defaultReasoningEffort: nil,
-                supportedReasoningEfforts: [],
-                inputModalities: ["text"],
-                isDefault: false,
-                hidden: false)
-        _ = await activateCodex(model: model)
     }
 
     var statusModelLabel: String {

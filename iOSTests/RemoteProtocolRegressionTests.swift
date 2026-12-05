@@ -273,9 +273,9 @@ final class RemoteInstrumentRenderingTests: XCTestCase {
                 return host.sizeThatFits(in: CGSize(width: width, height: 1000)).height
             }
             let empty = height("")
-            // Preserve the original instrument deck and its integrated status rail.
-            XCTAssertLessThanOrEqual(empty, 130, "Original composer must remain bounded at width \(width)")
-            XCTAssertGreaterThanOrEqual(empty, 120)
+            // Keep the sculpted two-row composer compact and bounded at rest.
+            XCTAssertLessThanOrEqual(empty, 130, "Composer must remain bounded at width \(width)")
+            XCTAssertGreaterThanOrEqual(empty, 96)
             XCTAssertEqual(height("A short draft"), empty, accuracy: 2)
             let six = height("One\nTwo\nThree\nFour\nFive\nSix")
             XCTAssertGreaterThan(six, empty + 60)
@@ -546,5 +546,29 @@ final class RemoteInstrumentRenderingTests: XCTestCase {
         XCTAssertEqual(qrParsed.code, "123456")
         XCTAssertEqual(qrParsed.tlsFingerprint, "qr_pin-99")
         XCTAssertEqual(qrParsed.hostID, "mac-99")
+    }
+}
+
+final class TranscriptBlockTests: XCTestCase {
+    func testToolMessagesGroupIntoStepsAndPairResultsInOrder() throws {
+        let json = #"""
+        [{"id":"1","role":"user","content":"go","timestamp":1},
+         {"id":"2","role":"toolCall","content":"{\"path\":\"a.swift\"}","toolName":"read_file","timestamp":2},
+         {"id":"3","role":"toolCall","content":"{\"path\":\"b.swift\"}","toolName":"read_file","timestamp":3},
+         {"id":"4","role":"toolResult","content":"A","toolName":"read_file","timestamp":4},
+         {"id":"5","role":"toolResult","content":"boom","toolName":"read_file","failed":true,"timestamp":5},
+         {"id":"6","role":"assistant","content":"done","timestamp":6},
+         {"id":"7","role":"toolResult","content":"orphan","timestamp":7}]
+        """#
+        let messages = try JSONDecoder().decode([RemoteMessage].self, from: Data(json.utf8))
+        let blocks = TranscriptBlock.make(messages)
+        XCTAssertEqual(blocks.map(\.id), ["1", "tools-2", "6", "tools-7"])
+        guard case .tools(let steps) = blocks[1] else { return XCTFail("expected a tool block") }
+        XCTAssertEqual(steps.count, 2)
+        XCTAssertEqual(steps[0].result?.content, "A", "results pair with the first open call")
+        XCTAssertEqual(steps[0].summary, "A")
+        XCTAssertTrue(steps[1].failed)
+        guard case .tools(let orphan) = blocks[3] else { return XCTFail("expected a tool block") }
+        XCTAssertNil(orphan[0].call)
     }
 }

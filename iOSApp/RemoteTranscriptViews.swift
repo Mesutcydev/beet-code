@@ -11,11 +11,6 @@ struct MessageTranscript: View {
     var onRevertCheckpoint: (() -> Void)? = nil
     @Environment(\.remoteAppearance) private var appearance
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    /// Whether the transcript should keep the newest response in view. This is
-    /// deliberately separate from the scroll geometry: content height grows
-    /// while a response streams, and treating that growth as user scrolling
-    /// makes the “Latest” affordance appear even when the user never touched
-    /// the transcript.
     @State private var followsLatest = true
     @State private var userIsInteracting = false
     @State private var scrollRequestGeneration = 0
@@ -33,29 +28,36 @@ struct MessageTranscript: View {
     var body: some View {
         ScrollViewReader { proxy in
             ScrollView {
-                LazyVStack(spacing: 24) {
-                    ForEach(detail.messages) { message in
-                        MessageBubble(
-                            message: message,
-                            onRevert: message.checkpointID == nil ? nil : onRevertCheckpoint)
+                LazyVStack(spacing: 18) {
+                    let blocks = TranscriptBlock.make(detail.messages)
+                    ForEach(blocks) { block in
+                        switch block {
+                        case .message(let message):
+                            MessageBubble(
+                                message: message,
+                                onRevert: message.checkpointID == nil ? nil : onRevertCheckpoint)
+                        case .tools(let steps):
+                            ToolStepGrid(steps: steps, isLive: detail.isRunning && block.id == blocks.last?.id)
+                        }
                     }
-                    if detail.isRunning { StreamingBubble(text: detail.streamingText, phase: detail.phase) }
+                    if detail.isRunning {
+                        StreamingBubble(text: detail.streamingText, phase: detail.phase)
+                    }
                     if let error = detail.error, error.message != dismissedErrorMessage {
                         RemoteChatErrorCard(error: error, onDismiss: onDismissError)
                     }
-                    Color.clear.frame(height: 1).id("bottom")
+                    Color.clear.frame(height: 6).id("bottom")
                 }
                 .frame(maxWidth: RemoteInstrument.contentWidth)
-                .padding(.horizontal, 16).padding(.vertical, 16).frame(maxWidth: .infinity)
+                .padding(.horizontal, 16)
+                .padding(.top, 18)
+                .padding(.bottom, 12)
+                .frame(maxWidth: .infinity)
             }
             .scrollDismissesKeyboard(.interactively)
-            .background(BeetTheme.readingSurface(appearance))
+            .background(RemoteInstrument.canvas)
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.top, for: .alignment)
-            // Geometry is sampled independently from the scroll phase. The
-            // phase tells us whether a change could have come from a finger;
-            // without that distinction, every streamed token looks like the
-            // user scrolled away from the bottom.
             .onScrollGeometryChange(for: ScrollMetrics.self) { geometry in
                 ScrollMetrics(
                     offsetY: geometry.contentOffset.y,
@@ -65,8 +67,6 @@ struct MessageTranscript: View {
                 if atBottom.bottomDistance <= Self.followThreshold {
                     if !followsLatest { followsLatest = true }
                 } else if atBottom.offsetY < previous.offsetY - 1 {
-                    // Only a real upward drag disables follow. Content height
-                    // changes during streaming leave the offset untouched.
                     if followsLatest { followsLatest = false }
                 }
             }
@@ -91,7 +91,6 @@ struct MessageTranscript: View {
                 }
             }
             .onAppear { requestScroll(proxy) }
-            // Unanimated: a spring restarted per token was also the jitter.
             .onChange(of: detail.streamingText) { _, _ in
                 guard followsLatest else { return }
                 requestScroll(proxy)
@@ -105,9 +104,6 @@ struct MessageTranscript: View {
                 requestScroll(proxy, animated: true)
             }
             .onChange(of: detail.id) { _, _ in
-                // A reused navigation cell can keep @State from the previous
-                // session. A newly opened conversation should always begin at
-                // its newest message.
                 scrollRequestGeneration &+= 1
                 scrollWorkScheduled = false
                 scrollNeedsFollowUp = false
@@ -117,8 +113,12 @@ struct MessageTranscript: View {
                 requestScroll(proxy)
             }
             .overlay(alignment: .bottom) {
-                if !followsLatest { jumpToLatest(proxy) }
+                if !followsLatest {
+                    jumpToLatest(proxy)
+                        .transition(.opacity.combined(with: .scale(scale: 0.92)).combined(with: .move(edge: .bottom)))
+                }
             }
+            .animation(reduceMotion ? nil : RemoteInstrument.motion, value: followsLatest)
             .onDisappear {
                 scrollRequestGeneration &+= 1
                 scrollWorkScheduled = false
@@ -128,25 +128,12 @@ struct MessageTranscript: View {
         }
     }
 
-    /// Coalesce token-driven scroll requests and wait for the lazy stack to
-    /// finish laying out the new text. Calling `scrollTo` in the same update
-    /// that changes a token can target the previous content height, which is
-    /// the source of the old “press Latest” behavior.
     private func requestScroll(
         _ proxy: ScrollViewProxy,
         animated: Bool = false,
         delay: TimeInterval = 0.04
     ) {
-        // Do not compete with a finger or trackpad drag. If the user keeps
-        // following the latest message, the next streamed delta will request
-        // the anchor again after the interaction has ended.
         guard followsLatest, !userIsInteracting else { return }
-        // A trailing debounce alone never fires when model deltas arrive
-        // faster than the debounce interval: every token cancels the previous
-        // request. Keep one small main-actor worker alive instead. It drains
-        // follow-up requests at a steady cadence and performs a second pass
-        // after layout, so the bottom anchor tracks both fast local models and
-        // slower network streams without animation jitter.
         scrollNeedsFollowUp = true
         scrollAnimationRequested = scrollAnimationRequested || animated
         guard !scrollWorkScheduled else { return }
@@ -165,9 +152,6 @@ struct MessageTranscript: View {
                 } else {
                     proxy.scrollTo("bottom", anchor: .bottom)
                 }
-                // Lazy stacks may publish their final height one run-loop
-                // turn after the first scroll. Re-anchoring once prevents the
-                // user from having to press Latest after a long response.
                 try? await Task.sleep(for: .milliseconds(55))
                 guard generation == scrollRequestGeneration,
                       followsLatest,
@@ -185,151 +169,214 @@ struct MessageTranscript: View {
 
     private func jumpToLatest(_ proxy: ScrollViewProxy) -> some View {
         Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
             followsLatest = true
             userIsInteracting = false
             requestScroll(proxy, animated: !reduceMotion, delay: 0)
         } label: {
-            Label(detail.isRunning ? "Jump to latest" : "Latest", systemImage: "arrow.down")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(BeetTheme.secondaryText(appearance))
-                .padding(.horizontal, 14)
-                .frame(minHeight: 44)
-                .background(RemoteInstrument.pearl, in: Capsule())
-                .overlay { Capsule().stroke(BeetTheme.line(appearance), lineWidth: 0.75) }
-                .contentShape(Capsule())
+            HStack(spacing: 7) {
+                if detail.isRunning { FieldLED(color: RemoteInstrument.signal) }
+                Text(detail.isRunning ? "LIVE" : "LATEST")
+                    .font(.system(.caption2, design: .monospaced).weight(.medium))
+                    .tracking(0.8)
+                Image(systemName: "arrow.down")
+                    .font(.caption2.weight(.bold))
+            }
+            .padding(.horizontal, 14)
+            .frame(minHeight: 40)
         }
-        .buttonStyle(RemotePressButtonStyle())
-        .padding(.bottom, 12)
-        .transition(.opacity.combined(with: .scale(scale: 0.92)))
+        .buttonStyle(RemoteKeyButtonStyle(radius: 10))
+        .padding(.bottom, 10)
         .accessibilityLabel("Jump to latest message")
     }
 }
 
 struct MessageBubble: View {
     let message: RemoteMessage
-    /// Only supplied where a revert is actually possible (an open session that
-    /// is not running); nil elsewhere, and the checkpoint row hides the button.
     var onRevert: (() -> Void)? = nil
     @Environment(\.remoteAppearance) private var appearance
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
         if message.role == "user" {
             RemoteTranscriptTurn(speaker: "You", text: message.content)
-        }
-        else if message.role == "toolCall" || message.role == "toolResult" { ToolMessageCard(message: message) }
-        // Reasoning is the model's working, not its answer. It used to fall
-        // through to the assistant bubble below, which presented thinking as
-        // conclusions.
-        else if message.role == "reasoning" { ReasoningMessageCard(message: message) }
-        else if message.role == "checkpoint" { CheckpointMessageRow(message: message, onRevert: onRevert) }
-        // Errors used to render as EmptyView(), so scrolling back through a
-        // session showed no trace of anything that had gone wrong.
-        else if message.role == "error" {
-            HStack(alignment: .top, spacing: 8) {
-                Image(systemName: "exclamationmark.triangle.fill")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(.red)
-                    .accessibilityHidden(true)
+        } else if message.role == "toolCall" || message.role == "toolResult" {
+            ToolStepGrid(steps: [message.role == "toolCall"
+                ? ToolStep(call: message, result: nil) : ToolStep(call: nil, result: message)])
+        } else if message.role == "reasoning" {
+            ReasoningMessageCard(message: message)
+        } else if message.role == "checkpoint" {
+            CheckpointMessageRow(message: message, onRevert: onRevert)
+        } else if message.role == "error" {
+            HStack(alignment: .top, spacing: 10) {
+                FieldLED(color: RemoteInstrument.danger)
+                    .padding(.top, 5)
                 Text(message.content)
-                    .font(.caption)
-                    .foregroundStyle(BeetTheme.secondaryText(appearance))
+                    .font(.footnote)
+                    .foregroundStyle(RemoteInstrument.ink.opacity(0.9))
                     .textSelection(.enabled)
                 Spacer(minLength: 4)
             }
-            .padding(11)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .background(Color.red.opacity(0.09), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
-            .overlay { RoundedRectangle(cornerRadius: 12, style: .continuous).stroke(Color.red.opacity(0.3), lineWidth: 0.75) }
-        }
-        else if message.role == "notice" {
+            .remoteFaceplate(radius: 10)
+        } else if message.role == "notice" {
             HStack(spacing: 8) {
-                Image(systemName: "arrow.uturn.up")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(BeetTheme.accentBright)
+                FieldLED(color: RemoteInstrument.signal)
                 Text(message.content)
                     .font(.caption.weight(.medium))
-                    .foregroundStyle(BeetTheme.secondaryText(appearance))
+                    .foregroundStyle(RemoteInstrument.secondaryInk)
                 Spacer(minLength: 4)
             }
-        }
-        else {
+            .padding(.horizontal, 4)
+        } else {
             RemoteTranscriptTurn(speaker: "Vamp", text: message.content)
         }
     }
 }
 
-/// Shared geometry prevents the answer moving when a stream becomes a message.
+/// "You" is a black plate on the right; Vamp writes straight onto the body,
+/// under its logo tile, so long answers read like a page.
 struct RemoteTranscriptTurn: View {
     let speaker: String
     let text: String
     var phase: String? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var cursorOn = false
+
+    private var isUser: Bool { speaker == "You" }
+    private var isStreaming: Bool { phase != nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 8) {
-                if speaker == "Vamp" { RemoteBeaconMark(size: 16, isActive: phase != nil) }
-                Text(speaker).font(.caption.weight(.semibold))
-                    .foregroundStyle(speaker == "Vamp" ? BeetTheme.accentBright : RemoteInstrument.secondaryInk)
-                if let phase {
-                    ProgressView().controlSize(.mini)
-                    Text(phase.capitalized).font(.caption)
+        if isUser {
+            userTurn
+        } else {
+            vampTurn
+        }
+    }
+
+    private var userTurn: some View {
+        HStack {
+            Spacer(minLength: 48)
+            VStack(alignment: .leading, spacing: 3) {
+                Text("YOU")
+                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                    .tracking(1)
+                    .foregroundStyle(RemoteInstrument.plateDim)
+                    .accessibilityHidden(true)
+                MarkdownText(text)
+            }
+            .foregroundStyle(RemoteInstrument.plateInk)
+            .tint(RemoteInstrument.signal)
+            .padding(.horizontal, 14)
+            .padding(.top, 10)
+            .padding(.bottom, 12)
+            .background(RemoteInstrument.plate, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            .contextMenu {
+                Button("Copy message", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = text
                 }
             }
-            .foregroundStyle(RemoteInstrument.secondaryInk)
-            if text.isEmpty, phase != nil {
-                Text("Vamp is working…").font(.body).foregroundStyle(RemoteInstrument.secondaryInk)
-            } else { MarkdownText(text) }
+        }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("You: \(text)")
+    }
+
+    private var vampTurn: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                RemoteLogoTile(size: 20, isActive: isStreaming)
+                FieldPrint(text: "Vamp")
+                if let phase {
+                    FieldLED(color: RemoteInstrument.signal)
+                    FieldPrint(text: phase, color: RemoteInstrument.ink)
+                }
+                Spacer(minLength: 0)
+            }
+
+            if text.isEmpty, let phase {
+                VStack(alignment: .leading, spacing: 10) {
+                    HStack {
+                        FieldPrint(text: "\(phase)…", color: RemoteInstrument.ink)
+                        Spacer(minLength: 8)
+                        FieldPrint(text: "On your Mac")
+                    }
+                    FieldScanner(segments: 12, height: 6, off: RemoteInstrument.track)
+                }
+                .padding(12)
+                .background(RemoteInstrument.module, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            } else {
+                MarkdownText(text)
+                if isStreaming {
+                    let blinks = !reduceMotion && scenePhase == .active
+                    Rectangle()
+                        .fill(RemoteInstrument.signal)
+                        .frame(width: 8, height: 16)
+                        .opacity(blinks && cursorOn ? 0.15 : 1)
+                        .animation(blinks ? .easeInOut(duration: 0.55).repeatForever(autoreverses: true) : nil,
+                                   value: cursorOn)
+                        .onAppear { if blinks { cursorOn = true } }
+                        .accessibilityHidden(true)
+                }
+            }
         }
         .foregroundStyle(RemoteInstrument.ink)
         .frame(maxWidth: .infinity, alignment: .leading)
+        .contextMenu {
+            if !text.isEmpty {
+                Button("Copy response", systemImage: "doc.on.doc") {
+                    UIPasteboard.general.string = text
+                }
+            }
+        }
     }
 }
 
-/// The model's visible working, collapsed by default. It is deliberately
-/// quieter than an answer bubble: smaller type, no avatar, muted colour.
+/// Reasoning folds into a grey module; plus opens it, minus closes it.
 struct ReasoningMessageCard: View {
     let message: RemoteMessage
-    @Environment(\.remoteAppearance) private var appearance
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
                 withAnimation(reduceMotion ? nil : RemoteInstrument.motion) { expanded.toggle() }
             } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "brain").font(.caption)
-                    VampMicroLabel(title: "Reasoning")
+                    FieldLED(lit: false)
+                    FieldPrint(text: "Reasoning", color: RemoteInstrument.ink)
                     Spacer(minLength: 8)
-                    Image(systemName: expanded ? "chevron.up" : "chevron.down").font(.caption2)
+                    Image(systemName: expanded ? "minus" : "plus")
+                        .font(.system(size: 12, weight: .semibold))
                 }
-                .foregroundStyle(RemoteInstrument.secondaryInk)
-                .padding(.horizontal, 10)
+                .padding(.horizontal, 12)
                 .frame(minHeight: 44)
                 .contentShape(Rectangle())
             }
-            .buttonStyle(RemotePressButtonStyle())
+            .buttonStyle(VampScalePressStyle(scale: 0.99))
             .accessibilityLabel(expanded ? "Hide reasoning" : "Show reasoning")
+
             if expanded {
-                VampHairline()
                 Text(LocalizedStringKey(message.content))
                     .font(.footnote)
-                    .lineSpacing(3)
+                    .lineSpacing(3.5)
                     .foregroundStyle(RemoteInstrument.secondaryInk)
                     .textSelection(.enabled)
                     .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
+                    .padding(.horizontal, 12)
+                    .padding(.bottom, 12)
+                    .transition(.opacity)
             }
         }
-        .background(expanded ? RemoteInstrument.recess : .clear, in: RoundedRectangle(cornerRadius: 8))
+        .background(RemoteInstrument.module, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
     }
 }
 
-/// A git checkpoint the agent took before mutating the tree. Carries the revert
-/// affordance, which the phone could not offer while checkpoints arrived as
-/// stringified notices.
+/// Precision timeline checkpoint row with tactile Revert trigger.
 struct CheckpointMessageRow: View {
     let message: RemoteMessage
     var onRevert: (() -> Void)? = nil
@@ -337,34 +384,34 @@ struct CheckpointMessageRow: View {
     @State private var confirming = false
 
     var body: some View {
-        HStack(spacing: 9) {
+        HStack(spacing: 10) {
             Image(systemName: "clock.arrow.circlepath")
                 .font(.caption.weight(.semibold))
-                .foregroundStyle(BeetTheme.accentBright)
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 1) {
-                Text("Checkpoint")
-                    .font(.system(.caption2, design: .monospaced, weight: .medium))
-                    .tracking(0.5)
-                    .foregroundStyle(BeetTheme.secondaryText(appearance))
+
+            VStack(alignment: .leading, spacing: 2) {
+                FieldPrint(text: "Checkpoint")
                 Text(message.content)
                     .font(.caption)
-                    .foregroundStyle(BeetTheme.secondaryText(appearance))
+                    .foregroundStyle(RemoteInstrument.ink.opacity(0.88))
                     .lineLimit(2)
             }
             Spacer(minLength: 6)
             if onRevert != nil {
-                Button("Revert") { confirming = true }
-                    .font(.caption.weight(.semibold))
-                    .buttonStyle(RemoteSecondaryButtonStyle())
-                    .controlSize(.small)
+                Button { confirming = true } label: {
+                    Text("REVERT")
+                        .font(.system(.caption2, design: .monospaced).weight(.medium))
+                        .tracking(0.8)
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 36)
+                }
+                .buttonStyle(RemoteKeyButtonStyle(radius: 8))
             }
         }
         .padding(.horizontal, 12)
-        .padding(.vertical, 9)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BeetTheme.surfaceStrong(appearance),
-                    in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+        .remoteFaceplate(radius: 10)
         .confirmationDialog("Restore this checkpoint?",
                             isPresented: $confirming,
                             titleVisibility: .visible) {
@@ -382,32 +429,31 @@ struct RemoteChatErrorCard: View {
     @Environment(\.remoteAppearance) private var appearance
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 9) {
-            HStack(alignment: .top) {
-                Label(error.title, systemImage: "exclamationmark.triangle.fill")
-                    .font(.headline)
-                    .foregroundStyle(BeetTheme.accentBright)
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(alignment: .center, spacing: 8) {
+                FieldLED(color: RemoteInstrument.danger)
+                Text(error.title)
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(RemoteInstrument.danger)
                 Spacer(minLength: 8)
                 if let onDismiss {
                     Button("Dismiss", action: onDismiss)
                         .font(.caption.weight(.semibold))
+                        .foregroundStyle(RemoteInstrument.secondaryInk)
                 }
             }
             Text(error.message)
                 .font(.subheadline)
+                .foregroundStyle(RemoteInstrument.ink)
                 .lineSpacing(3)
                 .textSelection(.enabled)
             Text("You can change the model or start a new chat. This failed chat will not be reopened automatically.")
                 .font(.caption)
-                .foregroundStyle(BeetTheme.secondaryText(appearance))
+                .foregroundStyle(RemoteInstrument.secondaryInk)
         }
         .padding(14)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background(BeetTheme.surfaceStrong(appearance), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-        .overlay {
-            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                .stroke(BeetTheme.line(appearance), lineWidth: 0.75)
-        }
+        .remoteFaceplate(radius: 12)
     }
 }
 
@@ -422,7 +468,6 @@ struct MarkdownText: View {
         var language: String? = nil
     }
 
-    // Parse only presentation boundaries; preserve incomplete streamed code fences.
     private var blocks: [Block] {
         var result: [Block] = []
         var lines: [String] = []
@@ -463,14 +508,14 @@ struct MarkdownText: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
+        VStack(alignment: .leading, spacing: 11) {
             ForEach(Array(blocks.enumerated()), id: \.offset) { _, block in
                 if block.isCode {
                     RemoteCodeBlockCard(language: block.language, code: block.text)
                 } else {
                     Text((try? AttributedString(markdown: block.text,
                         options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))) ?? AttributedString(block.text))
-                        .font(block.heading == 0 ? .body : .headline)
+                        .font(block.heading == 0 ? .body : (block.heading <= 2 ? .headline : .subheadline.weight(.semibold)))
                         .lineSpacing(block.heading == 0 ? 5 : 2)
                         .textSelection(.enabled)
                         .fixedSize(horizontal: false, vertical: true)
@@ -482,6 +527,7 @@ struct MarkdownText: View {
     }
 }
 
+/// Code reads off a black LCD slab in both themes.
 private struct RemoteCodeBlockCard: View {
     let language: String?
     let code: String
@@ -490,10 +536,8 @@ private struct RemoteCodeBlockCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
             HStack(spacing: 8) {
-                Text(language.flatMap { $0.isEmpty ? nil : $0 } ?? "code")
-                    .font(.caption2.monospaced().weight(.semibold))
-                    .foregroundStyle(RemoteInstrument.secondaryInk)
-                    .textCase(.uppercase)
+                FieldPrint(text: language.flatMap { $0.isEmpty ? nil : $0 } ?? "code",
+                           color: RemoteInstrument.displayDim)
                 Spacer(minLength: 8)
                 Button {
                     UIPasteboard.general.string = code
@@ -503,81 +547,209 @@ private struct RemoteCodeBlockCard: View {
                         didCopy = false
                     }
                 } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: didCopy ? "checkmark" : "doc.on.doc")
-                            .font(.caption2.weight(.semibold))
-                            .contentTransition(.symbolEffect(.replace))
-                        Text(didCopy ? "Copied" : "Copy")
-                            .font(.caption2.weight(.semibold))
+                    HStack(spacing: 5) {
+                        if didCopy { FieldLED(size: 5) }
+                        Text(didCopy ? "COPIED" : "COPY")
+                            .font(.system(size: 10, weight: .medium, design: .monospaced))
+                            .tracking(0.8)
                     }
-                    .foregroundStyle(didCopy ? RemoteInstrument.green : RemoteInstrument.secondaryInk)
-                    .padding(.horizontal, 8)
-                    .frame(minHeight: 32)
-                    .hitTarget(6)
+                    .foregroundStyle(RemoteInstrument.displayInk)
+                    .padding(.horizontal, 10)
+                    .frame(minHeight: 28)
+                    .background(Color(white: 0.16), in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                    .hitTarget(8)
                 }
-                .buttonStyle(RemotePressButtonStyle())
+                .buttonStyle(VampScalePressStyle(scale: 0.94))
                 .sensoryFeedback(.success, trigger: didCopy)
                 .accessibilityLabel(didCopy ? "Code copied" : "Copy code block")
             }
             .padding(.horizontal, 12)
-            .padding(.vertical, 4)
-            .overlay(alignment: .bottom) {
-                Rectangle().fill(RemoteInstrument.seam.opacity(0.35)).frame(height: 0.5)
-            }
+            .padding(.vertical, 8)
+            .overlay(alignment: .bottom) { Rectangle().fill(Color(white: 0.18)).frame(height: 1) }
+
             ScrollView(.horizontal, showsIndicators: true) {
                 Text(verbatim: code)
-                    .font(.callout.monospaced())
+                    .font(.system(.footnote, design: .monospaced))
+                    .lineSpacing(4)
+                    .foregroundStyle(RemoteInstrument.displayInk)
                     .textSelection(.enabled)
-                    .padding(12)
+                    .padding(13)
             }
         }
-        .remoteRecess()
+        .background(RemoteInstrument.display, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
     }
 }
 
-struct ToolMessageCard: View {
-    let message: RemoteMessage
-    @Environment(\.remoteAppearance) private var appearance
-    @State private var expanded = false
-    var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            if !displayContent.isEmpty {
-                Text(displayContent).font(.callout.monospaced()).lineSpacing(3)
-                    .textSelection(.enabled)
-                    .frame(maxWidth: .infinity, alignment: .leading)
-                    .padding(12)
-                    .background(RemoteInstrument.recess, in: RoundedRectangle(cornerRadius: 8))
-            }
-        } label: {
-            Label(displayName, systemImage: symbol)
-                .font(.caption.weight(.medium))
-                .foregroundStyle(message.didFail ? RemoteInstrument.danger : RemoteInstrument.secondaryInk)
-                .frame(minHeight: 44)
-        }
-        .tint(RemoteInstrument.secondaryInk)
+/// A tool call paired with its result, when the result has arrived.
+struct ToolStep: Identifiable {
+    let call: RemoteMessage?
+    let result: RemoteMessage?
+
+    var id: String { (call ?? result)?.id ?? "" }
+
+    var name: String {
+        let raw = (call ?? result)?.toolName ?? "Tool"
+        return raw.replacingOccurrences(of: "dynamic:", with: "").replacingOccurrences(of: "_", with: " ")
     }
 
-    /// A failed tool used to render with the same checkmark as a successful
-    /// one — the Mac tracked the failure but it never crossed the wire.
-    private var symbol: String {
-        if message.role == "toolCall" { return "hammer" }
-        return message.didFail ? "exclamationmark.triangle.fill" : "checkmark.circle.fill"
+    var failed: Bool { result?.didFail == true }
+
+    /// One line for the cell: the first argument for a call in flight, else the result's first line.
+    var summary: String {
+        let source = result.map { Self.readable($0.content) } ?? call.map { Self.argument($0.content) } ?? ""
+        return source.split(whereSeparator: \.isNewline).first.map(String.init) ?? ""
     }
 
-    private var displayName: String {
-        let raw = message.toolName ?? "Tool activity"
-        return raw.replacingOccurrences(of: "dynamic:", with: "")
-            .replacingOccurrences(of: "_", with: " ")
+    var detail: String {
+        [call.map { Self.readable($0.content) }, result.map { Self.readable($0.content) }]
+            .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
     }
 
-    private var displayContent: String {
-        let trimmed = message.content.trimmingCharacters(in: .whitespacesAndNewlines)
+    /// Results arrive as `[{"text": …}]` from current hosts and as plain text from older ones.
+    static func readable(_ content: String) -> String {
+        let trimmed = content.trimmingCharacters(in: .whitespacesAndNewlines)
         if trimmed == "{}" { return "" }
         guard let data = trimmed.data(using: .utf8),
               let array = try? JSONSerialization.jsonObject(with: data) as? [[String: Any]],
-              !array.isEmpty else { return message.content }
+              !array.isEmpty else { return trimmed }
         let text = array.compactMap { $0["text"] as? String }.joined(separator: "\n")
-        return text.isEmpty ? message.content : text
+        return text.isEmpty ? trimmed : text
+    }
+
+    private static func argument(_ content: String) -> String {
+        guard let data = content.data(using: .utf8),
+              let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else {
+            return readable(content)
+        }
+        return object.values.lazy.compactMap { $0 as? String }.first ?? ""
+    }
+}
+
+/// Transcript rows: a message, or a run of consecutive tool steps shown as one grid.
+enum TranscriptBlock: Identifiable {
+    case message(RemoteMessage)
+    case tools([ToolStep])
+
+    var id: String {
+        switch self {
+        case .message(let message): message.id
+        case .tools(let steps): "tools-\(steps.first?.id ?? "")"
+        }
+    }
+
+    static func make(_ messages: [RemoteMessage]) -> [TranscriptBlock] {
+        var blocks: [TranscriptBlock] = []
+        var steps: [ToolStep] = []
+        for message in messages {
+            switch message.role {
+            case "toolCall":
+                steps.append(ToolStep(call: message, result: nil))
+            case "toolResult":
+                // First open call with the same tool name; parallel calls resolve in order.
+                if let index = steps.firstIndex(where: {
+                    $0.result == nil && $0.call != nil
+                        && (message.toolName == nil || $0.call?.toolName == message.toolName)
+                }) {
+                    steps[index] = ToolStep(call: steps[index].call, result: message)
+                } else {
+                    steps.append(ToolStep(call: nil, result: message))
+                }
+            default:
+                if !steps.isEmpty { blocks.append(.tools(steps)); steps = [] }
+                blocks.append(.message(message))
+            }
+        }
+        if !steps.isEmpty { blocks.append(.tools(steps)) }
+        return blocks
+    }
+}
+
+/// Tool steps as numbered cells. Tap a cell to read its arguments and output underneath.
+struct ToolStepGrid: View {
+    let steps: [ToolStep]
+    var isLive = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    @State private var selectedID: String?
+    @State private var showsAll = false
+
+    private static let collapsedCount = 6
+
+    private var visibleRange: Range<Int> {
+        showsAll || steps.count <= Self.collapsedCount
+            ? steps.indices : (steps.count - Self.collapsedCount)..<steps.count
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            if visibleRange.lowerBound > 0 {
+                Button {
+                    withAnimation(reduceMotion ? nil : RemoteInstrument.motion) { showsAll = true }
+                } label: {
+                    FieldPrint(text: "+ \(visibleRange.lowerBound) earlier steps", color: RemoteInstrument.ink)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                }
+                .buttonStyle(RemoteKeyButtonStyle(radius: 8))
+            }
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 6),
+                                     count: dynamicTypeSize.isAccessibilitySize ? 1 : 2),
+                      spacing: 6) {
+                ForEach(visibleRange, id: \.self) { index in
+                    cell(index)
+                }
+            }
+            if let step = steps.first(where: { $0.id == selectedID }), !step.detail.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    Text(step.detail)
+                        .font(.caption.monospaced())
+                        .lineSpacing(3)
+                        .foregroundStyle(RemoteInstrument.secondaryInk)
+                        .textSelection(.enabled)
+                        .padding(12)
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .remoteRecess(radius: 8)
+                .transition(.opacity)
+            }
+        }
+    }
+
+    private func cell(_ index: Int) -> some View {
+        let step = steps[index]
+        let selected = selectedID == step.id
+        let running = step.result == nil && isLive && index == steps.count - 1
+        let led: Color = step.failed ? RemoteInstrument.danger
+            : (step.result != nil ? RemoteInstrument.led : RemoteInstrument.signal)
+        return Button {
+            UIImpactFeedbackGenerator(style: .light).impactOccurred()
+            withAnimation(reduceMotion ? nil : RemoteInstrument.snappy) {
+                selectedID = selected ? nil : step.id
+            }
+        } label: {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(String(format: "%02d", index + 1))
+                        .foregroundStyle(selected ? RemoteInstrument.plateDim : RemoteInstrument.secondaryInk)
+                    Text(step.name.uppercased()).lineLimit(1)
+                    Spacer(minLength: 4)
+                    FieldLED(color: led, lit: step.result != nil || running)
+                }
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .tracking(0.6)
+                Text(step.summary.isEmpty ? (running ? "Running…" : "—") : step.summary)
+                    .font(.system(size: 11, design: .monospaced))
+                    .foregroundStyle(selected ? RemoteInstrument.plateDim : RemoteInstrument.secondaryInk)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
+        }
+        .buttonStyle(RemoteKeyButtonStyle(isSelected: selected, radius: 8))
+        .accessibilityLabel("Step \(index + 1), \(step.name)")
+        .accessibilityValue(step.failed ? "Failed" : (step.result != nil ? "Done" : (running ? "Running" : "No result")))
+        .accessibilityHint(selected ? "Hides details" : "Shows details")
+        .accessibilityAddTraits(selected ? .isSelected : [])
     }
 }
 
@@ -588,6 +760,7 @@ struct StreamingBubble: View {
     }
 }
 
+/// Follow-ups waiting in the cue, on black plates above the composer.
 struct QueuedFollowUpsView: View {
     let items: [RemoteQueuedItem]
     var canSend = false
@@ -596,63 +769,64 @@ struct QueuedFollowUpsView: View {
     var sendingTaskID: UUID?
     let onSend: (UUID) -> Void
     let onCancel: (UUID) -> Void
-    @Environment(\.remoteAppearance) private var appearance
 
     var body: some View {
         VStack(spacing: 6) {
-            ForEach(items) { item in
+            ForEach(Array(items.enumerated()), id: \.element.id) { offset, item in
                 HStack(alignment: .center, spacing: 8) {
-                    Image(systemName: "clock.badge.checkmark")
-                        .font(.footnote.weight(.semibold))
-                        .foregroundStyle(BeetTheme.accentBright)
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(item.label ?? "Queued")
-                            .font(.caption2.weight(.semibold))
-                            .foregroundStyle(BeetTheme.accentBright)
-                        Text(item.message)
-                            .font(.caption)
-                            .foregroundStyle(BeetTheme.secondaryText(appearance))
-                            .lineLimit(2)
-                    }
-                    Spacer(minLength: 4)
+                    Text((item.label ?? "Cue \(offset + 1)").uppercased())
+                        .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                        .tracking(1)
+                        .foregroundStyle(RemoteInstrument.signal)
+                        .fixedSize()
+                    Text(item.message)
+                        .font(.subheadline)
+                        .lineLimit(1)
+                        .frame(maxWidth: .infinity, alignment: .leading)
                     Button {
                         onSend(item.id)
                     } label: {
                         Group {
-                            if sendingTaskID == item.id { ProgressView().controlSize(.small) }
-                            else { Image(systemName: "arrow.up").font(.subheadline.weight(.semibold)) }
+                            if sendingTaskID == item.id { ProgressView().controlSize(.small).tint(RemoteInstrument.plateInk) }
+                            else {
+                                Text("SEND NOW")
+                                    .font(.system(size: 9.5, weight: .medium, design: .monospaced))
+                                    .tracking(0.8)
+                            }
                         }
-                        .frame(width: 44, height: 44)
+                        .padding(.horizontal, 8)
+                        .frame(minWidth: 44, minHeight: 34)
+                        .background(RemoteInstrument.plateInk.opacity(0.12),
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                        .frame(minHeight: 44)
+                        .contentShape(Rectangle())
                     }
-                    .buttonStyle(RemoteKeyButtonStyle())
+                    .buttonStyle(VampScalePressStyle(scale: 0.95))
                     .disabled(!canSend || isUpdating)
                     .accessibilityLabel("Send queued follow-up now")
                     .accessibilityHint("Sends this saved message when the Mac is idle.")
                     .accessibilityIdentifier("remote.queue.send.\(item.id)")
+
                     Button {
                         onCancel(item.id)
                     } label: {
                         Image(systemName: "xmark")
                             .font(.caption.weight(.bold))
-                            .frame(width: 28, height: 28)
-                            .hitTarget(8)
+                            .frame(width: 36, height: 44)
+                            .contentShape(Rectangle())
                     }
-                    .foregroundStyle(BeetTheme.secondaryText(appearance))
-                    .buttonStyle(RemotePressButtonStyle())
+                    .buttonStyle(VampScalePressStyle(scale: 0.9))
                     .disabled(!canRemove || isUpdating)
                     .accessibilityLabel("Remove queued follow-up")
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(BeetTheme.surface(appearance), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
-                .overlay {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .stroke(BeetTheme.line(appearance).opacity(0.9), lineWidth: 0.75)
-                }
+                .foregroundStyle(RemoteInstrument.plateInk)
+                .padding(.leading, 12)
+                .padding(.trailing, 2)
+                .background(RemoteInstrument.plate, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
             }
         }
-        .padding(.horizontal, 12)
-        .frame(maxWidth: RemoteInstrument.contentWidth)
+        .padding(.horizontal, 10)
+        .frame(maxWidth: RemoteInstrument.composerWidth)
         .frame(maxWidth: .infinity)
     }
 }

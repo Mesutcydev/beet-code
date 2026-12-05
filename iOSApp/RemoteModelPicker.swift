@@ -186,8 +186,6 @@ struct RemoteModelPickerSheet: View {
             .toolbar {
                 ToolbarItem(placement: .confirmationAction) { Button("Done") { dismiss() } }.vampUtilityAction()
             }
-            .toolbarBackground(BeetTheme.background(appearance).opacity(0.94), for: .navigationBar)
-            .toolbarBackground(.visible, for: .navigationBar)
             .task { await onRefresh?() }
         }
     }
@@ -221,9 +219,9 @@ struct RemoteModelPickerSheet: View {
                     .font(.caption)
                     .foregroundStyle(BeetTheme.secondaryText(appearance))
             }
-            .padding(18)
-            .background(BeetTheme.surface(appearance))
-            .overlay(alignment: .top) { Rectangle().fill(BeetTheme.line(appearance)).frame(height: 0.75) }
+            .padding(16)
+            .background(.ultraThinMaterial)
+            .overlay(alignment: .top) { VampHairline().opacity(0.7) }
         } else if didUnload {
             Label("Model unloaded", systemImage: "checkmark.circle")
                 .font(.caption).foregroundStyle(RemoteInstrument.green)

@@ -1051,8 +1051,8 @@ final class RemoteStore {
         }
     }
 
-    func stop() async {
-        guard let client, let id = selectedSession?.id else { return }
+    func stop(_ sessionID: UUID? = nil) async {
+        guard let client, let id = sessionID ?? selectedSession?.id else { return }
         let generation = connectionGeneration
         do { _ = try await client.stop(id) as RemoteAcceptedResponse }
         catch {

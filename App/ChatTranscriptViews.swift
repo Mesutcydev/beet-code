@@ -255,24 +255,32 @@ struct UserBubble: View {
     let item: AgentSessionController.TranscriptItem
     @State private var width: CGFloat = 640
 
-    /// Your turn is a heading: a hairline, "You", then 19 / 28 semibold
-    /// (16 / 24 under the compact width).
+    /// Your turn is the inverted plate, right-aligned, the same part the
+    /// iOS companion uses.
     var body: some View {
         if case .user(let text) = item.kind {
-            VStack(alignment: .leading, spacing: 8) {
-                Text("You").hyLabel()
-                Text(text)
-                    .font(.system(size: width < 560 ? Hy.TypeScale.reading : Hy.TypeScale.turn, weight: .semibold))
-                    .tracking(-0.19)
-                    .lineSpacing(width < 560 ? 5 : 5)
-                    .foregroundStyle(Hy.text)
-                    .fixedSize(horizontal: false, vertical: true)
+            HStack {
+                Spacer(minLength: width < 560 ? 32 : 96)
+                VStack(alignment: .leading, spacing: 4) {
+                    FieldPrint(text: "You", color: Hy.plateDim, size: 9.5)
+                        .accessibilityHidden(true)
+                    Text(text)
+                        .font(.system(size: width < 560 ? 14 : Hy.TypeScale.reading))
+                        .lineSpacing(4)
+                        .foregroundStyle(Hy.plateInk)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                .padding(.horizontal, 14)
+                .padding(.top, 10)
+                .padding(.bottom, 12)
+                .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Hy.plate))
             }
-            .padding(.top, 16)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .overlay(alignment: .top) { Rectangle().fill(Hy.line2).frame(height: 0.5) }
+            .padding(.top, 8)
+            .frame(maxWidth: .infinity, alignment: .trailing)
             .onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
             .textSelection(.enabled)
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("You: \(text)")
         }
     }
 }
@@ -289,6 +297,11 @@ struct AssistantMessage: View {
     var body: some View {
         if case .assistant(let text) = item.kind {
             VStack(alignment: .leading, spacing: 8) {
+                HStack(spacing: 8) {
+                    FieldLogoTile(size: 18)
+                    FieldPrint(text: "Vamp")
+                }
+                .accessibilityHidden(true)
                 // Only the live row's text changes during a stream, but this
                 // row is re-evaluated whenever ChatView's body runs (every
                 // token). Equatable + equatable() lets SwiftUI skip the
@@ -347,21 +360,6 @@ struct AnswerBezelRow: View {
                 .fill(Instrument.seam.opacity(0.45))
                 .frame(height: 0.75)
         }
-    }
-
-    /// A tiny dark cap, viewed from above: the reference's module marker.
-    private var markerCap: some View {
-        Circle()
-            .fill(LinearGradient(
-                colors: [Instrument.darkKeyTop, Instrument.darkKeyBottom],
-                startPoint: .top, endPoint: .bottom))
-            .overlay(Circle().inset(by: 0.4).strokeBorder(
-                LinearGradient(
-                    colors: [Color.white.opacity(0.45), Color.black.opacity(0.8)],
-                    startPoint: .top, endPoint: .bottom),
-                lineWidth: 0.75))
-            .frame(width: 9, height: 9)
-            .accessibilityHidden(true)
     }
 
     static func summary(_ metrics: AnswerMetrics) -> String {
@@ -447,21 +445,6 @@ struct AnswerCopyRow: View {
             guard !Task.isCancelled else { return }
             didCopy = false
         }
-    }
-}
-
-/// Neutral identity slot used until the final Vamp icon pass.
-struct AssistantAvatar: View {
-    var size: CGFloat = 26
-
-    var body: some View {
-        Image(systemName: "sparkles")
-            .font(.app(size: size * 0.46, weight: .semibold))
-            .foregroundStyle(Theme.rose)
-            .frame(width: size, height: size)
-            .background(Theme.surfaceInset, in: RoundedRectangle(cornerRadius: size * 0.3, style: .continuous))
-            .shadow(color: Theme.accent.opacity(0.35), radius: 6, y: 2)
-            .accessibilityHidden(true)
     }
 }
 
@@ -1308,9 +1291,7 @@ private extension View {
     func lfTranscriptCard(_ tint: Color, radius: CGFloat = TranscriptMaterial.radius) -> some View {
         let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
         return self
-            .background(shape.fill(LinearGradient(
-                colors: [TranscriptMaterial.moduleTop, TranscriptMaterial.moduleLow],
-                startPoint: .top, endPoint: .bottom)))
+            .background(shape.fill(TranscriptMaterial.moduleTop))
             .overlay(alignment: .leading) {
                 RoundedRectangle(cornerRadius: 1.5, style: .continuous)
                     .fill(tint)
@@ -1319,11 +1300,7 @@ private extension View {
                     .padding(.leading, 6)
                     .allowsHitTesting(false)
             }
-            .overlay(shape.strokeBorder(LinearGradient(
-                colors: [Color.white.opacity(0.85), Instrument.seam.opacity(0.8)],
-                startPoint: .top, endPoint: .bottom), lineWidth: 1))
-            .compositingGroup()
-            .shadow(color: Instrument.keySocket.opacity(0.40), radius: 2, y: 1)
+            .overlay(shape.strokeBorder(Theme.hairline, lineWidth: 1))
     }
 }
 
@@ -1994,32 +1971,15 @@ struct StreamingCard: View {
     }
 }
 
-/// High-frequency streaming boundary with a narrow String input. `latestText`
-/// follows every controller update, while `renderedText` advances on a fixed
-/// cadence so unchanged Markdown subtrees are skipped by SwiftUI diffing.
+/// Streaming answer text. The controller already batches token updates (one
+/// flush per 120 ms), and MarkdownText is Equatable, so SwiftUI skips unchanged
+/// subtrees. This renders the text it is given: no second throttle and no
+/// polling task per streaming bubble.
 private struct StreamingMarkdownText: View {
     let text: String
 
-    @State private var latestText = ""
-    @State private var renderedText = ""
-
     var body: some View {
-        MarkdownText(text: renderedText)
-            .onAppear {
-                latestText = text
-                renderedText = text
-            }
-            .onChange(of: text) { _, newValue in
-                latestText = newValue
-            }
-            .task {
-                while !Task.isCancelled {
-                    if renderedText != latestText {
-                        renderedText = latestText
-                    }
-                    try? await Task.sleep(for: .milliseconds(100))
-                }
-            }
+        MarkdownText(text: text)
     }
 }
 

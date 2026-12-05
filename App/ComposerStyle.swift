@@ -63,7 +63,7 @@ enum TEKeyTone {
     /// keys read as a different moulding, not as a hole.
     var face: Color {
         switch self {
-        case .light: Color.dynamic(light: 0xFFFDFE, dark: 0x525252)
+        case .light: Color.dynamic(light: 0xF6F5F2, dark: 0x222222)
         case .dark: Color.dynamic(light: 0x2B2B29, dark: 0x1B1B1B)
         }
     }
@@ -71,21 +71,21 @@ enum TEKeyTone {
     /// The face's lower end. Three percent, no more.
     var faceLow: Color {
         switch self {
-        case .light: Color.dynamic(light: 0xF1EDF2, dark: 0x4B4B4B)
+        case .light: Color.dynamic(light: 0xF2F1EE, dark: 0x1F1F1F)
         case .dark: Color.dynamic(light: 0x232321, dark: 0x151515)
         }
     }
 
     var facePressed: Color {
         switch self {
-        case .light: Color.dynamic(light: 0xE8E4EA, dark: 0x3C3C3C)
+        case .light: Color.dynamic(light: 0xE4E3DE, dark: 0x1A1A1A)
         case .dark: Color.dynamic(light: 0x1A1A18, dark: 0x0F0F0F)
         }
     }
 
     var facePressedLow: Color {
         switch self {
-        case .light: Color.dynamic(light: 0xDFDBE1, dark: 0x383838)
+        case .light: Color.dynamic(light: 0xDEDDD8, dark: 0x171717)
         case .dark: Color.dynamic(light: 0x151513, dark: 0x0C0C0C)
         }
     }
@@ -102,7 +102,7 @@ enum TEKeyTone {
     /// moulded key gets.
     var topHighlight: Color {
         switch self {
-        case .light: Color.dynamic(light: 0xFFFFFF, dark: 0x6E6E6E)
+        case .light: Color.dynamic(light: 0xFFFFFF, dark: 0x3A3A3A)
         case .dark: Color.white.opacity(0.14)
         }
     }
@@ -110,7 +110,7 @@ enum TEKeyTone {
     /// The key's lower edge where it meets the rail.
     var bottomEdge: Color {
         switch self {
-        case .light: Color.dynamic(light: 0xBBB5BE, dark: 0x303030)
+        case .light: Color.dynamic(light: 0xBDBBB5, dark: 0x000000)
         case .dark: Color.black.opacity(0.7)
         }
     }
@@ -118,14 +118,14 @@ enum TEKeyTone {
     /// Legends are deliberately low contrast; values are deliberately high.
     var labelInk: Color {
         switch self {
-        case .light: Color.dynamic(light: 0x7A757D, dark: 0x9E9E9E)
+        case .light: Color.dynamic(light: 0x67655F, dark: 0x8A8883)
         case .dark: Color.dynamic(light: 0x93918B, dark: 0x858585)
         }
     }
 
     var valueInk: Color {
         switch self {
-        case .light: Color.dynamic(light: 0x202022, dark: 0xF2F1EE)
+        case .light: Color.dynamic(light: 0x151515, dark: 0xEDEDED)
         case .dark: Color.dynamic(light: 0xF5F3EF, dark: 0xEDECE9)
         }
     }
@@ -136,16 +136,16 @@ enum TEKeyTone {
 enum TERail {
     /// The gap between two mouldings reads as shadow, not as a drawn rule —
     /// a light seam let neighbouring keys blur into one slab.
-    static let seam = Color.dynamic(light: 0xA39DA6, dark: 0x101010)
-    static let outline = Color.dynamic(light: 0xA7A1AA, dark: 0x121212)
+    static let seam = Color.dynamic(light: 0xCFCDC7, dark: 0x000000)
+    static let outline = Color.dynamic(light: 0xCFCDC7, dark: 0x333333)
     /// The rail's own surface behind and between the key banks.
-    static let deck = Color.dynamic(light: 0xE8E5EA, dark: 0x2F2F2F)
+    static let deck = Color.dynamic(light: 0xEFEEEA, dark: 0x181818)
     /// Group boundary rule on the bare deck.
-    static let rule = Color.dynamic(light: 0xB7B1BA, dark: 0x1E1E1E)
-    static let ruleLight = Color.dynamic(light: 0xFFFFFF, dark: 0x454545)
+    static let rule = Color.dynamic(light: 0xCFCDC7, dark: 0x0A0A0A)
+    static let ruleLight = Color.dynamic(light: 0xFFFFFF, dark: 0x2C2C2C)
     /// One functional accent, used the way the hardware uses it: a single mark,
     /// never a coloured surface.
-    static let accent = Color.dynamic(light: 0xE85D1F, dark: 0xFF7040)
+    static var accent: Color { Theme.accent }
 }
 
 private struct InstrumentPressedKey: EnvironmentKey {
@@ -194,11 +194,7 @@ struct TEKeyFace: ViewModifier {
             // Matte, but not flat paint: three percent of luminance across the
             // face is what separates a moulded part from a filled rectangle,
             // and it is still far short of a rendered gradient.
-            .background(
-                LinearGradient(colors: pressed
-                               ? [tone.facePressed, tone.facePressedLow]
-                               : [tone.face, tone.faceLow],
-                               startPoint: .top, endPoint: .bottom))
+            .background(pressed ? tone.facePressed : tone.face)
             .overlay(alignment: .top) {
                 // Pressed, the key takes a shadow from the housing above it
                 // instead of a highlight — it has gone INTO the panel.

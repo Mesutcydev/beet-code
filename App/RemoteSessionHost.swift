@@ -282,7 +282,15 @@ final class RemoteSessionHost {
     func start(port: Int, allowLAN: Bool = false) async throws {
         startGeneration &+= 1
         let generation = startGeneration
-        let endpoint = RemoteNetworkEndpointDiscovery.preferredEndpoint(allowLAN: allowLAN)
+        // Build the session summary index off the main actor now, so the first
+        // client list does not decrypt the library on the UI thread.
+        Task.detached(priority: .utility) { _ = SessionStore.shared.summaries() }
+        // The Tailscale CLI probe runs a subprocess (up to 3 s), so it stays off the main actor.
+        let endpoint = await Task.detached(priority: .utility) {
+            RemoteNetworkEndpointDiscovery.preferredEndpoint(allowLAN: allowLAN)
+        }.value
+        try Task.checkCancellation()
+        guard generation == startGeneration else { throw CancellationError() }
         if let server {
             if await server.isRunning {
                 let currentPort = await server.actualPort
@@ -2055,22 +2063,20 @@ final class RemoteSessionHost {
 
     private func sessionSummaries() -> [LFJSONValue] {
         let activeID = sessions.activeSessionID
-        // A long TTL is safe because the snapshot is maintained incrementally:
-        // save() folds the saved record in (SessionStore.updateCache) and
-        // delete() removes it, so a list served from a warm snapshot is never
-        // missing a session the user just created. The previous 2 s TTL meant
-        // every other 1.8 s client poll re-decrypted the whole library.
-        return SessionStore.shared.cachedAll(maxAge: 60)
+        // The summary index is kept current by save() and delete(), so a list
+        // never re-decrypts the library and never holds transcripts.
+        return SessionStore.shared.summaries()
             .filter { $0.source == .app }
+            .sorted { $0.updatedAt > $1.updatedAt }
             .prefix(100)
             .map { record in
                 .object([
                     "id": .string(record.id.uuidString),
-                    "title": .string(Self.displayTitle(record)),
+                    "title": .string(Self.displayTitle(record.title)),
                     "workspace": .string(Self.workspaceName(record.workspacePath)),
                     "workspacePath": record.workspacePath.isEmpty ? .null : .string(record.workspacePath),
                     "mode": .string(record.workspacePath.isEmpty ? "chat" : "code"),
-                    "messageCount": .number(Double(record.messages.count)),
+                    "messageCount": .number(Double(record.messageCount)),
                     "updatedAt": .number(record.updatedAt.timeIntervalSince1970),
                     "isCurrent": .bool(activeID == record.id),
                     "isRunning": .bool(activeID == record.id && sessions.isRunning),
@@ -2098,7 +2104,7 @@ final class RemoteSessionHost {
             : nil
         var detail: [String: LFJSONValue] = [
             "id": .string(record.id.uuidString),
-            "title": .string(Self.displayTitle(record)),
+            "title": .string(Self.displayTitle(record.title)),
             "workspace": .string(Self.workspaceName(record.workspacePath)),
             "workspacePath": record.workspacePath.isEmpty ? .null : .string(record.workspacePath),
             "mode": .string(record.workspacePath.isEmpty ? "chat" : "code"),
@@ -2383,7 +2389,7 @@ final class RemoteSessionHost {
     }
 
     private var taskQueueCount: Int {
-        Set(SessionStore.shared.cachedAll(maxAge: 60).compactMap { record in
+        Set(SessionStore.shared.summaries().compactMap { record in
             taskLookupHandler?(record.id)?.id
         }).count
     }
@@ -2655,8 +2661,8 @@ final class RemoteSessionHost {
         }
     }
 
-    private static func displayTitle(_ record: SessionRecord) -> String {
-        let title = record.title.trimmingCharacters(in: .whitespacesAndNewlines)
+    private static func displayTitle(_ rawTitle: String) -> String {
+        let title = rawTitle.trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty || title == "Session" ? "Untitled session" : title
     }
 
@@ -2675,7 +2681,7 @@ final class RemoteSessionHost {
         let items = RemoteWorkspaceCatalog.list(
             currentPath: sessions.workspaceURL?.path,
             lastPath: AppPreferencesStore.shared.current.lastWorkspacePath,
-            records: SessionStore.shared.cachedAll(maxAge: 60).map {
+            records: SessionStore.shared.summaries().map {
                 (path: $0.workspacePath, updatedAt: $0.updatedAt)
             },
             home: home)
@@ -2695,7 +2701,7 @@ final class RemoteSessionHost {
         RemoteWorkspaceCatalog.list(
             currentPath: sessions.workspaceURL?.path,
             lastPath: AppPreferencesStore.shared.current.lastWorkspacePath,
-            records: SessionStore.shared.cachedAll(maxAge: 60).map {
+            records: SessionStore.shared.summaries().map {
                 (path: $0.workspacePath, updatedAt: $0.updatedAt)
             }).map(\.path)
     }

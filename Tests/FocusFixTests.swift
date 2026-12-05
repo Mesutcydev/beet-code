@@ -95,16 +95,22 @@ final class AppearanceConvergenceTests: XCTestCase {
             }
             return color
         }
+        // OLED black is an explicit opt-in that an earlier test can leave on;
+        // pin it off so the dark ground below is the default one.
+        let wasOLED = Hy.oled
+        defer { Hy.oled = wasOLED }
+        Hy.oled = false
         let light = components(.aqua)
         let dark = components(.darkAqua)
         XCTAssertGreaterThan(light.redComponent, 0.8)
         XCTAssertLessThan(dark.redComponent, 0.2)
-        // Hybrid ground: #FFFFFF light, #1C1C1E dark.
-        XCTAssertEqual(light.redComponent, 1, accuracy: 0.005)
-        XCTAssertEqual(light.greenComponent, 1, accuracy: 0.005)
-        XCTAssertEqual(dark.redComponent, 28.0 / 255, accuracy: 0.005)
-        XCTAssertEqual(dark.greenComponent, 28.0 / 255, accuracy: 0.005)
-        XCTAssertEqual(dark.blueComponent, 30.0 / 255, accuracy: 0.005)
+        // Field Unit ground: #E8E7E3 light, #111111 dark.
+        XCTAssertEqual(light.redComponent, 232.0 / 255, accuracy: 0.005)
+        XCTAssertEqual(light.greenComponent, 231.0 / 255, accuracy: 0.005)
+        XCTAssertEqual(light.blueComponent, 227.0 / 255, accuracy: 0.005)
+        XCTAssertEqual(dark.redComponent, 17.0 / 255, accuracy: 0.005)
+        XCTAssertEqual(dark.greenComponent, 17.0 / 255, accuracy: 0.005)
+        XCTAssertEqual(dark.blueComponent, 17.0 / 255, accuracy: 0.005)
     }
 }
 

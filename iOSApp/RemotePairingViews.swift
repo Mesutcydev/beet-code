@@ -14,55 +14,59 @@ struct PairingView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @FocusState private var focusedField: PairingField?
+
     var body: some View {
         NavigationStack {
             ZStack {
-                RemoteBackdrop()
+                RemoteBackdrop(accentGlow: RemoteInstrument.beacon)
                 ScrollView {
                     let wide = (horizontalSizeClass == .regular || verticalSizeClass == .compact)
                         && !dynamicTypeSize.isAccessibilitySize
                     let layout = wide
                         ? AnyLayout(HStackLayout(alignment: .top, spacing: 28))
                         : AnyLayout(VStackLayout(alignment: .leading, spacing: 24))
-                    VStack(spacing: 20) {
-                    layout {
-                        PairingHero()
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                        PairingActions(address: $address, code: $code, showManual: $showManual,
-                            focusedField: $focusedField,
-                            savedAddress: store.savedMacAddress,
-                            requiresPairing: store.requiresPairing,
-                            isConnecting: store.isConnecting,
-                            discoveredMacs: bonjour.discovered,
-                            onScan: { showScanner = true },
-                            onSelectDiscovered: { mac in
-                                address = mac.pairingAddress
-                                showManual = true
-                                focusedField = .code
-                            },
-                            onReconnect: {
-                                if store.requiresPairing {
-                                    address = store.savedMacAddress ?? address
+                    VStack(spacing: 22) {
+                        layout {
+                            PairingHero()
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                            PairingActions(address: $address, code: $code, showManual: $showManual,
+                                focusedField: $focusedField,
+                                savedAddress: store.savedMacAddress,
+                                requiresPairing: store.requiresPairing,
+                                isConnecting: store.isConnecting,
+                                discoveredMacs: bonjour.discovered,
+                                onScan: { showScanner = true },
+                                onSelectDiscovered: { mac in
+                                    address = mac.pairingAddress
                                     showManual = true
                                     focusedField = .code
-                                } else {
-                                    Task { await store.connectSaved() }
-                                }
-                            },
-                            onForget: { store.forgetSavedMac() },
-                            onConnect: { Task { await store.connect(address: address, code: code) } })
-                            .frame(maxWidth: .infinity, alignment: .leading)
-                    }
+                                },
+                                onReconnect: {
+                                    if store.requiresPairing {
+                                        address = store.savedMacAddress ?? address
+                                        showManual = true
+                                        focusedField = .code
+                                    } else {
+                                        Task { await store.connectSaved() }
+                                    }
+                                },
+                                onForget: { store.forgetSavedMac() },
+                                onConnect: { Task { await store.connect(address: address, code: code) } })
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
                         PairingAssurances()
                         RemoteAppVersionFooter(
                             version: RemoteAppVersion.current.version,
                             build: RemoteAppVersion.current.build)
-                    }.frame(maxWidth: wide ? 900 : 560).padding(20).frame(maxWidth: .infinity)
+                    }
+                    .frame(maxWidth: wide ? 900 : 560)
+                    .padding(20)
+                    .frame(maxWidth: .infinity)
                 }
             }
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    RemoteWordmark()
+                    RemoteWordmark(isLive: !bonjour.discovered.isEmpty)
                 }.vampUtilityAction()
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if store.pairedComputers.count > 1 {
@@ -110,23 +114,23 @@ struct PairingView: View {
 
 struct PairingHero: View {
     var body: some View {
-        VStack(alignment: .leading, spacing: 24) {
+        VStack(alignment: .leading, spacing: 22) {
             PairingDeviceIllustration()
             VStack(alignment: .leading, spacing: 10) {
                 Text("Your Mac, within reach.")
-                    .font(.largeTitle.weight(.bold))
-                    .tracking(-0.8)
+                    .font(.system(.largeTitle, design: .default).weight(.bold))
+                    .tracking(-0.9)
                     .fixedSize(horizontal: false, vertical: true)
                     .accessibilityAddTraits(.isHeader)
-                Text("Continue your conversations, approve tasks, and control your Mac from this device.")
-                    .font(.body)
+                Text("Continue your conversations, steer agents, approve changes, and control your Mac from this device.")
+                    .font(.subheadline)
                     .foregroundStyle(RemoteInstrument.secondaryInk)
-                    .lineSpacing(3)
+                    .lineSpacing(4)
                     .fixedSize(horizontal: false, vertical: true)
             }
-            VStack(alignment: .leading, spacing: 14) {
-                PairingSetupStep(number: "1", title: "Open Remote Sessions", detail: "In Vamp Assistant on your Mac.")
-                PairingSetupStep(number: "2", title: "Scan the pairing code", detail: "Use this device to connect securely.")
+            VStack(alignment: .leading, spacing: 12) {
+                PairingSetupStep(number: "01", title: "Open Remote Sessions", detail: "In Vamp Assistant or Companion on your Mac.")
+                PairingSetupStep(number: "02", title: "Scan the pairing code", detail: "Pairs privately over Wi-Fi or Tailscale.")
             }
         }
         .foregroundStyle(RemoteInstrument.ink)
@@ -134,23 +138,59 @@ struct PairingHero: View {
     }
 }
 
+/// Always-live Nothing × TE hardware pairing stage: gentle floating depth + living dotted signal link.
 private struct PairingDeviceIllustration: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
     @State private var settled = false
 
+    private var animates: Bool { !reduceMotion && scenePhase == .active }
+
     var body: some View {
-        ZStack {
-            PairingMonitor()
-                .rotationEffect(.degrees(settled ? -5 : -8))
-                .offset(x: -34, y: settled ? -5 : 0)
-            PairingPocket()
-                .rotationEffect(.degrees(settled ? 7 : 12))
-                .offset(x: settled ? 82 : 94, y: 17)
+        TimelineView(.animation(minimumInterval: 1.0 / 30.0, paused: !animates)) { timeline in
+            let t = animates ? timeline.date.timeIntervalSinceReferenceDate : 0
+            let macFloat = animates ? CGFloat(sin(t * 1.35) * 2.6) : 0
+            let phoneFloat = animates ? CGFloat(sin(t * 1.35 + 1.4) * 3.0) : 0
+
+            ZStack {
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(RemoteInstrument.panel)
+                    .overlay {
+                        VampDotMatrixPattern(spacing: 12, dotSize: 1.1, opacity: 0.05)
+                            .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
+                    }
+                    .overlay {
+                        RoundedRectangle(cornerRadius: 24, style: .continuous)
+                            .strokeBorder(RemoteInstrument.seam.opacity(0.65), lineWidth: 0.75)
+                    }
+                    .shadow(color: RemoteInstrument.ambientShadow, radius: 16, y: 8)
+
+                // Living dotted signal bridge between Mac and iPhone
+                HStack(spacing: 5) {
+                    ForEach(0..<4, id: \.self) { index in
+                        let wave = animates ? (sin(t * 3.8 - Double(index) * 0.78) + 1) * 0.5 : 0.65
+                        Circle()
+                            .fill(index == 1 ? RemoteInstrument.beacon : RemoteInstrument.ink)
+                            .frame(width: 3.5, height: 3.5)
+                            .opacity(0.2 + 0.78 * wave)
+                            .scaleEffect(0.85 + 0.3 * wave)
+                    }
+                }
+                .offset(x: 34, y: 6)
+
+                PairingMonitor()
+                    .rotationEffect(.degrees(settled ? -3.0 : -6.0))
+                    .offset(x: -58, y: (settled ? -2 : 4) + macFloat)
+
+                PairingPocket()
+                    .rotationEffect(.degrees(settled ? 5.0 : 9.0))
+                    .offset(x: settled ? 96 : 108, y: 10 + phoneFloat)
+            }
+            .frame(height: 176)
+            .frame(maxWidth: .infinity)
         }
-        .frame(width: 280, height: 154)
-        .frame(maxWidth: .infinity)
         .onAppear { settled = true }
-        .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.86), value: settled)
+        .animation(reduceMotion ? nil : .spring(response: 0.65, dampingFraction: 0.84), value: settled)
         .accessibilityHidden(true)
     }
 }
@@ -159,37 +199,53 @@ private struct PairingMonitor: View {
     var body: some View {
         VStack(spacing: 6) {
             ZStack {
-                RoundedRectangle(cornerRadius: 12).fill(RemoteInstrument.pearl)
-                RoundedRectangle(cornerRadius: 8).fill(RemoteInstrument.console).padding(6)
-                RemoteBeaconMark(ink: Color(red: 0.96, green: 0.96, blue: 0.95), size: 72)
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .fill(RemoteInstrument.pearl)
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .fill(RemoteInstrument.console)
+                    .padding(5)
+                RemoteBeaconMark(ink: Color(red: 0.96, green: 0.96, blue: 0.97), size: 64, isActive: false, ambientHalo: true)
             }
-            .frame(width: 172, height: 114)
-            .overlay { RoundedRectangle(cornerRadius: 12).strokeBorder(RemoteInstrument.housingRim.opacity(0.7), lineWidth: 1) }
-            RoundedRectangle(cornerRadius: 2).fill(RemoteInstrument.pearl)
-                .frame(width: 50, height: 5)
+            .frame(width: 164, height: 108)
+            .overlay {
+                RoundedRectangle(cornerRadius: 14, style: .continuous)
+                    .strokeBorder(RemoteInstrument.housingRim.opacity(0.65), lineWidth: 0.75)
+            }
+            Capsule()
+                .fill(RemoteInstrument.seam)
+                .frame(width: 44, height: 4)
         }
-        .shadow(color: .black.opacity(0.18), radius: 8, y: 6)
+        .shadow(color: .black.opacity(0.24), radius: 14, y: 8)
     }
 }
 
 private struct PairingPocket: View {
     var body: some View {
         ZStack {
-            RoundedRectangle(cornerRadius: 18).fill(RemoteInstrument.darkInsert)
-            RoundedRectangle(cornerRadius: 14).fill(RemoteInstrument.pearl).padding(4)
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .fill(Color(red: 0.08, green: 0.085, blue: 0.10))
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .fill(RemoteInstrument.console)
+                .padding(3.5)
             VStack(spacing: 12) {
-                Capsule().fill(RemoteInstrument.darkInsert).frame(width: 23, height: 5)
-                RemoteBeaconMark(size: 40)
+                Capsule()
+                    .fill(Color.white.opacity(0.18))
+                    .frame(width: 22, height: 4)
+                RemoteBeaconMark(ink: .white, size: 34, ambientHalo: true)
                 Image(systemName: "link")
                     .font(.system(size: 10, weight: .bold))
                     .foregroundStyle(.white)
                     .frame(width: 22, height: 22)
                     .background(RemoteInstrument.beaconFill, in: Circle())
+                    .shadow(color: RemoteInstrument.beaconFill.opacity(0.45), radius: 5, y: 2)
             }
         }
-        .frame(width: 78, height: 130)
-        .overlay { RoundedRectangle(cornerRadius: 18).strokeBorder(RemoteInstrument.housingRim.opacity(0.4), lineWidth: 0.75) }
-        .shadow(color: .black.opacity(0.22), radius: 8, y: 6)
+        .frame(width: 78, height: 132)
+        .overlay {
+            RoundedRectangle(cornerRadius: 20, style: .continuous)
+                .strokeBorder(Color.white.opacity(0.18), lineWidth: 0.75)
+        }
+        .shadow(color: .black.opacity(0.28), radius: 14, y: 8)
     }
 }
 
@@ -200,12 +256,17 @@ private struct PairingSetupStep: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 12) {
-            Text(number).font(.caption.weight(.semibold))
+            Text(number)
+                .font(.caption2.monospaced().weight(.bold))
                 .foregroundStyle(BeetTheme.accentBright)
-                .frame(width: 28, height: 28)
-                .background(RemoteInstrument.recess, in: Circle())
+                .frame(width: 30, height: 30)
+                .background(RemoteInstrument.recess, in: RoundedRectangle(cornerRadius: 9, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 9, style: .continuous)
+                        .strokeBorder(RemoteInstrument.seam.opacity(0.65), lineWidth: 0.75)
+                }
                 .accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 3) {
+            VStack(alignment: .leading, spacing: 2) {
                 Text(title).font(.subheadline.weight(.semibold))
                 Text(detail).font(.caption).foregroundStyle(RemoteInstrument.secondaryInk)
             }
@@ -230,8 +291,9 @@ struct PairingActions: View {
     let onReconnect: () -> Void
     let onForget: () -> Void
     let onConnect: () -> Void
+
     var body: some View {
-        VStack(spacing: 12) {
+        VStack(spacing: 14) {
             if let savedAddress {
                 SavedMacReconnectCard(
                     address: savedAddress,
@@ -241,31 +303,47 @@ struct PairingActions: View {
                     onForget: onForget
                 )
                 HStack(spacing: 10) {
-                    Capsule().fill(BeetTheme.line(appearance)).frame(height: 1)
-                    Text("or pair another Mac").font(.caption).foregroundStyle(RemoteInstrument.secondaryInk)
-                    Capsule().fill(BeetTheme.line(appearance)).frame(height: 1)
+                    Capsule().fill(RemoteInstrument.seam.opacity(0.6)).frame(height: 0.75)
+                    Text("or pair another Mac")
+                        .font(.caption2.monospaced())
+                        .foregroundStyle(RemoteInstrument.secondaryInk)
+                    Capsule().fill(RemoteInstrument.seam.opacity(0.6)).frame(height: 0.75)
                 }
                 .padding(.vertical, 2)
             }
+
             VStack(alignment: .leading, spacing: 12) {
-                Text("Connect your Mac").font(.headline).accessibilityAddTraits(.isHeader)
-            Button(action: onScan) {
-                HStack(spacing: 12) {
-                    Image(systemName: "qrcode.viewfinder").font(.title2)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("Scan pairing code").font(.headline)
-                        Text("Use the code shown on your Mac").font(.caption)
-                    }.frame(maxWidth: .infinity, alignment: .leading)
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
-                }.padding(.vertical, 14)
-            }
+                VampMicroLabel(title: "Connect your Mac")
+                Button {
+                    UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+                    onScan()
+                } label: {
+                    HStack(spacing: 13) {
+                        Image(systemName: "qrcode.viewfinder")
+                            .font(.title2.weight(.medium))
+                            .frame(width: 34)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Scan pairing code").font(.headline)
+                            Text("Use the QR code shown on your Mac")
+                                .font(.caption)
+                                .foregroundStyle(.white.opacity(0.82))
+                        }
+                        .frame(maxWidth: .infinity, alignment: .leading)
+                        Image(systemName: "chevron.right").font(.caption.weight(.bold))
+                    }
+                    .padding(.vertical, 12)
+                    .padding(.horizontal, 4)
+                }
                 .buttonStyle(RemotePrimaryButtonStyle())
             }
+
             if !discoveredMacs.isEmpty {
                 NearbyMacsCard(macs: discoveredMacs, onSelect: onSelectDiscovered)
+                    .transition(.opacity.combined(with: .scale(scale: 0.96)))
             }
+
             DisclosureGroup(isExpanded: $showManual) {
-                VStack(spacing: 11) {
+                VStack(spacing: 12) {
                     RemoteField(title: "Mac address", placeholder: "http://192.168.1.x:9575", text: $address, field: .address, focusedField: focusedField)
                         .submitLabel(.next)
                         .onSubmit { focusedField.wrappedValue = .code }
@@ -273,17 +351,25 @@ struct PairingActions: View {
                         .submitLabel(.go)
                         .onSubmit { if !address.isEmpty && !code.isEmpty { onConnect() } }
                     Button(action: onConnect) {
-                        HStack { if isConnecting { ProgressView().tint(.white) }; Label(isConnecting ? "Connecting…" : "Connect to Mac", systemImage: "link") }
-                            .font(.headline).frame(maxWidth: .infinity, minHeight: 50)
-                    }.buttonStyle(RemotePrimaryButtonStyle()).disabled(address.isEmpty || code.count != 6 || isConnecting)
-                }.padding(.top, 14)
+                        HStack {
+                            if isConnecting { ProgressView().tint(.white) }
+                            Label(isConnecting ? "Connecting…" : "Connect to Mac", systemImage: "link")
+                        }
+                        .font(.headline)
+                        .frame(maxWidth: .infinity, minHeight: 50)
+                    }
+                    .buttonStyle(RemotePrimaryButtonStyle())
+                    .disabled(address.isEmpty || code.count != 6 || isConnecting)
+                }
+                .padding(.top, 12)
             } label: {
-                Label("Enter connection manually", systemImage: "keyboard").font(.subheadline.weight(.semibold))
-                    .foregroundStyle(RemoteInstrument.secondaryInk).frame(minHeight: 44)
-            }.tint(RemoteInstrument.secondaryInk)
-            // Sits after both pairing paths: Tailscale is a prerequisite you
-            // may need before either works, not a third way to pair. It used to
-            // split scan and manual entry with equal visual weight.
+                Label("Enter connection manually", systemImage: "keyboard")
+                    .font(.subheadline.weight(.semibold))
+                    .foregroundStyle(RemoteInstrument.secondaryInk)
+                    .frame(minHeight: 44)
+            }
+            .tint(RemoteInstrument.secondaryInk)
+
             Button { TailscaleLauncher.open() } label: {
                 Label("Open Tailscale", systemImage: "network")
                     .font(.subheadline.weight(.medium))
@@ -293,11 +379,10 @@ struct PairingActions: View {
             .accessibilityHint("Opens the Tailscale app, or its App Store page if it is not installed.")
         }
         .padding(RemoteInstrument.Space.page)
-        .remoteFaceplate()
+        .remoteFaceplate(radius: 20)
         .animation(reduceMotion ? nil : RemoteInstrument.motion, value: showManual)
         .animation(reduceMotion ? nil : RemoteInstrument.motion, value: discoveredMacs)
         .foregroundStyle(RemoteInstrument.ink)
-
     }
 }
 
@@ -309,25 +394,27 @@ private struct NearbyMacsCard: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 6) {
-                Image(systemName: "bonjour")
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(BeetTheme.accentBright)
-                Text("Nearby Macs")
-                    .font(.caption.weight(.semibold))
+                RemoteSignal(color: RemoteInstrument.green, isActive: true)
+                Text("NEARBY MACS")
+                    .font(.caption2.monospaced().weight(.bold))
+                    .tracking(0.8)
                     .foregroundStyle(RemoteInstrument.secondaryInk)
                 Spacer()
-                Text("Enter code after selecting")
+                Text("Tap to fill")
                     .font(.caption2)
                     .foregroundStyle(RemoteInstrument.secondaryInk)
             }
-            VStack(spacing: 6) {
+            VStack(spacing: 7) {
                 ForEach(macs) { mac in
-                    Button { onSelect(mac) } label: {
-                        HStack(spacing: 10) {
+                    Button {
+                        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                        onSelect(mac)
+                    } label: {
+                        HStack(spacing: 11) {
                             ZStack {
-                                Circle()
-                                    .fill(BeetTheme.surfaceStrong(appearance))
-                                    .frame(width: 34, height: 34)
+                                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                                    .fill(RemoteInstrument.recess)
+                                    .frame(width: 36, height: 36)
                                 Image(systemName: "desktopcomputer")
                                     .font(.caption.weight(.semibold))
                                     .foregroundStyle(BeetTheme.accentBright)
@@ -339,35 +426,33 @@ private struct NearbyMacsCard: View {
                                         .lineLimit(1)
                                     if mac.isTLS {
                                         Label("TLS 1.3", systemImage: "lock.fill")
-                                            .font(.caption2.weight(.semibold))
-                                            .foregroundStyle(BeetTheme.accentBright)
+                                            .font(.system(size: 10, weight: .bold, design: .monospaced))
+                                            .foregroundStyle(RemoteInstrument.green)
                                             .padding(.horizontal, 6)
                                             .padding(.vertical, 2)
-                                            .background(BeetTheme.accentBright.opacity(0.14), in: Capsule())
+                                            .background(RemoteInstrument.green.opacity(0.14), in: Capsule())
                                     }
                                 }
                                 Text("\(mac.host):\(mac.port)")
                                     .font(.caption.monospacedDigit())
-                                    .foregroundStyle(BeetTheme.secondaryText(appearance))
+                                    .foregroundStyle(RemoteInstrument.secondaryInk)
                                     .lineLimit(1)
                             }
                             Spacer()
                             Image(systemName: "chevron.right")
-                                .font(.caption.weight(.semibold))
-                                .foregroundStyle(BeetTheme.secondaryText(appearance))
+                                .font(.caption2.weight(.bold))
+                                .foregroundStyle(RemoteInstrument.secondaryInk)
                         }
                         .padding(.horizontal, 10)
-                        .padding(.vertical, 8)
-                        .frame(minHeight: 44)
-                        .background(
-                            BeetTheme.surface(appearance),
-                            in: RoundedRectangle(cornerRadius: RemoteInstrument.controlRadius, style: .continuous))
+                        .padding(.vertical, 9)
+                        .frame(minHeight: 48)
+                        .background(RemoteInstrument.recess.opacity(0.55), in: RoundedRectangle(cornerRadius: 13, style: .continuous))
                         .overlay {
-                            RoundedRectangle(cornerRadius: RemoteInstrument.controlRadius, style: .continuous)
-                                .stroke(BeetTheme.line(appearance), lineWidth: 0.75)
+                            RoundedRectangle(cornerRadius: 13, style: .continuous)
+                                .strokeBorder(RemoteInstrument.seam.opacity(0.65), lineWidth: 0.75)
                         }
                     }
-                    .buttonStyle(RemotePressButtonStyle())
+                    .buttonStyle(VampScalePressStyle(scale: 0.98))
                     .accessibilityLabel("\(mac.name), \(mac.isTLS ? "TLS 1.3 pinned, " : "")\(mac.host) port \(mac.port)")
                     .accessibilityHint("Fills in this Mac's address so you can enter the six-digit pairing code.")
                 }
@@ -390,13 +475,20 @@ struct SavedMacReconnectCard: View {
         VStack(alignment: .leading, spacing: 13) {
             HStack(spacing: 11) {
                 ZStack {
-                    Circle().fill(BeetTheme.surfaceStrong(appearance)).frame(width: 38, height: 38)
-                    Image(systemName: "desktopcomputer").font(.subheadline.weight(.semibold)).foregroundStyle(BeetTheme.accentBright)
+                    RoundedRectangle(cornerRadius: 11, style: .continuous)
+                        .fill(RemoteInstrument.recess)
+                        .frame(width: 40, height: 40)
+                    Image(systemName: "desktopcomputer")
+                        .font(.subheadline.weight(.semibold))
+                        .foregroundStyle(BeetTheme.accentBright)
                 }
                 VStack(alignment: .leading, spacing: 2) {
                     Text(requiresPairing ? "Pair this Mac again" : "Your paired Mac")
                         .font(.subheadline.weight(.semibold))
-                    Text(address).font(.caption).foregroundStyle(BeetTheme.secondaryText(appearance)).lineLimit(1)
+                    Text(address)
+                        .font(.caption.monospaced())
+                        .foregroundStyle(RemoteInstrument.secondaryInk)
+                        .lineLimit(1)
                 }
                 Spacer()
                 Menu {
@@ -404,7 +496,7 @@ struct SavedMacReconnectCard: View {
                 } label: {
                     Image(systemName: "ellipsis").frame(width: 36, height: 36).hitTarget()
                 }
-                .foregroundStyle(BeetTheme.secondaryText(appearance))
+                .foregroundStyle(RemoteInstrument.secondaryInk)
                 .accessibilityLabel("Paired Mac options")
             }
             Button(action: onReconnect) {
@@ -414,16 +506,17 @@ struct SavedMacReconnectCard: View {
                         isConnecting ? "Looking for your Mac…" : (requiresPairing ? "Enter new pairing code" : "Connect again"),
                         systemImage: requiresPairing ? "key.fill" : "bolt.horizontal.circle.fill")
                 }
-                .font(.headline).frame(maxWidth: .infinity, minHeight: 50)
+                .font(.headline)
+                .frame(maxWidth: .infinity, minHeight: 50)
             }
             .buttonStyle(RemotePrimaryButtonStyle())
             .disabled(isConnecting)
         }
         .padding(14)
-        .background(BeetTheme.surface(appearance), in: RoundedRectangle(cornerRadius: RemoteInstrument.controlRadius, style: .continuous))
+        .background(RemoteInstrument.recess.opacity(0.45), in: RoundedRectangle(cornerRadius: 16, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: RemoteInstrument.controlRadius, style: .continuous)
-                .stroke(BeetTheme.line(appearance), lineWidth: 0.75)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
+                .strokeBorder(RemoteInstrument.seam.opacity(0.65), lineWidth: 0.75)
         }
         .confirmationDialog(
             "Forget this Mac?",
@@ -447,11 +540,14 @@ struct RemoteField: View {
     @Binding var text: String
     let field: PairingField
     var focusedField: FocusState<PairingField?>.Binding
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 7) {
-            Text(title).font(.subheadline.weight(.medium)).foregroundStyle(BeetTheme.secondaryText(appearance))
+        VStack(alignment: .leading, spacing: 6) {
+            Text(title)
+                .font(.caption.weight(.semibold))
+                .foregroundStyle(RemoteInstrument.secondaryInk)
             TextField(placeholder, text: $text,
-                      prompt: Text(placeholder).foregroundStyle(BeetTheme.secondaryText(appearance)))
+                      prompt: Text(placeholder).foregroundStyle(RemoteInstrument.secondaryInk))
                 .textContentType(field == .code ? .oneTimeCode : .URL)
                 .keyboardType(field == .code ? .numberPad : .URL)
                 .textInputAutocapitalization(.never)
@@ -462,14 +558,11 @@ struct RemoteField: View {
                     guard field == .code else { return }
                     let digits = String(value.filter(\.isNumber).prefix(6))
                     if digits != text { text = digits }
-                    // ponytail: a numberPad has no return key, so .submitLabel/
-                    // .onSubmit never fire on-device and the Connect button sits
-                    // behind the keyboard. Drop focus once the code is complete.
                     if digits.count == 6 { focusedField.wrappedValue = nil }
                 }
-                .padding(.horizontal, 14).frame(minHeight: 50)
-                .background(BeetTheme.readingSurface(appearance), in: RoundedRectangle(cornerRadius: RemoteInstrument.controlRadius, style: .continuous))
-                .overlay { RoundedRectangle(cornerRadius: RemoteInstrument.controlRadius).stroke(BeetTheme.line(appearance)) }
+                .padding(.horizontal, 14)
+                .frame(minHeight: 48)
+                .remoteRecess(focused: focusedField.wrappedValue == field, radius: 12)
         }
     }
 }
@@ -481,7 +574,7 @@ struct PairingAssurances: View {
             .foregroundStyle(RemoteInstrument.secondaryInk)
             .lineSpacing(3)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.top, 8)
+            .padding(.top, 4)
             .accessibilityElement(children: .combine)
     }
 }
@@ -499,21 +592,21 @@ struct RemotePrimaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
             .font(.subheadline.weight(.semibold))
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44, alignment: alignment)
-            .foregroundStyle(.white)
-            .modifier(RemoteKeySurface(isPressed: configuration.isPressed, prominent: true))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 46, alignment: alignment)
+            .foregroundStyle(RemoteInstrument.signalInk)
+            .modifier(RemoteKeySurface(isPressed: configuration.isPressed, prominent: true, radius: 12))
     }
 }
 
 struct RemoteSecondaryButtonStyle: ButtonStyle {
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .font(.subheadline.weight(.medium))
-            .padding(.horizontal, 12)
-            .frame(minHeight: 44)
+            .font(.subheadline.weight(.semibold))
+            .padding(.horizontal, 14)
+            .frame(minHeight: 46)
             .foregroundStyle(configuration.role == .destructive ? RemoteInstrument.danger : RemoteInstrument.ink)
-            .modifier(RemoteKeySurface(isPressed: configuration.isPressed))
+            .modifier(RemoteKeySurface(isPressed: configuration.isPressed, radius: 12))
     }
 }
 
@@ -529,29 +622,37 @@ struct ComputerSwitcherSheet: View {
             ZStack {
                 RemoteBackdrop()
                 ScrollView {
-                    LazyVStack(spacing: 12) {
+                    LazyVStack(spacing: 14) {
                         ComputerSwitcherIntro()
                         Button { showDiagnostics = true } label: {
                             Label("Connection details", systemImage: "network")
                                 .frame(maxWidth: .infinity, minHeight: 44)
                         }
-                        ForEach(store.pairedComputers) { computer in
-                            ComputerChoiceCard(
-                                computer: computer,
-                                isActive: computer.id == store.activeComputerID,
-                                isConnected: computer.id == store.activeComputerID && store.isConnected,
-                                onSelect: {
-                                    Task {
-                                        await store.switchComputer(to: computer.id)
-                                        if store.isConnected { dismiss() }
-                                    }
-                                },
-                                onRemove: { store.removeComputer(computer.id) })
+                        .buttonStyle(RemoteSecondaryButtonStyle())
+
+                        VStack(spacing: 0) {
+                            ForEach(store.pairedComputers) { computer in
+                                ComputerChoiceCard(
+                                    computer: computer,
+                                    isActive: computer.id == store.activeComputerID,
+                                    isConnected: computer.id == store.activeComputerID && store.isConnected,
+                                    isLast: computer.id == store.pairedComputers.last?.id,
+                                    onSelect: {
+                                        Task {
+                                            await store.switchComputer(to: computer.id)
+                                            if store.isConnected { dismiss() }
+                                        }
+                                    },
+                                    onRemove: { store.removeComputer(computer.id) })
+                            }
                         }
+                        .remoteFaceplate(radius: 18)
+                        .clipShape(RoundedRectangle(cornerRadius: 18, style: .continuous))
+
                         Button { showPairing = true } label: {
                             Label("Pair another computer", systemImage: "plus")
                                 .font(.headline)
-                                .frame(maxWidth: .infinity, minHeight: 52)
+                                .frame(maxWidth: .infinity, minHeight: 50)
                         }
                         .buttonStyle(RemotePrimaryButtonStyle())
                     }
@@ -592,7 +693,7 @@ struct PairAnotherMacSheet: View {
                     VStack(spacing: 16) {
                         Text("Scan the QR on your Mac, or enter its LAN or Tailscale address and pairing code.")
                             .font(.subheadline)
-                            .foregroundStyle(BeetTheme.secondaryText(appearance))
+                            .foregroundStyle(RemoteInstrument.secondaryInk)
                             .frame(maxWidth: .infinity, alignment: .leading)
                         PairingActions(
                             address: $address,
@@ -650,32 +751,34 @@ struct RemoteReconnectBanner: View {
                 detail: store.connectionSubtitle, actionTitle: store.isConnecting ? "Connecting…" : "Retry",
                 symbol: "wifi.exclamationmark", isWorking: store.isConnecting)
         }
-        .buttonStyle(.plain)
+        .buttonStyle(VampScalePressStyle(scale: 0.985))
         .disabled(store.isConnecting)
         .accessibilityLabel(store.isConnecting ? "Reconnecting to Mac" : "Mac unreachable. Retry connection.")
     }
 }
 
 struct ComputerSwitcherIntro: View {
-    @Environment(\.remoteAppearance) private var appearance
-
     var body: some View {
         HStack(spacing: 14) {
             Image(systemName: "desktopcomputer.and.macbook")
-                .font(.title2.weight(.semibold))
+                .font(.title3.weight(.semibold))
                 .foregroundStyle(BeetTheme.accentBright)
-                .frame(width: 48, height: 48)
-                .background(BeetTheme.surfaceStrong(appearance), in: RoundedRectangle(cornerRadius: RemoteInstrument.controlRadius))
+                .frame(width: 46, height: 46)
+                .background(RemoteInstrument.recess, in: RoundedRectangle(cornerRadius: 13, style: .continuous))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 13, style: .continuous)
+                        .strokeBorder(RemoteInstrument.seam.opacity(0.65), lineWidth: 0.75)
+                }
             VStack(alignment: .leading, spacing: 3) {
                 Text("One remote, every Mac")
                     .font(.headline)
                 Text("Switch computers without pairing again.")
                     .font(.subheadline)
-                    .foregroundStyle(BeetTheme.secondaryText(appearance))
+                    .foregroundStyle(RemoteInstrument.secondaryInk)
             }
             Spacer(minLength: 0)
         }
-        .padding(.bottom, 4)
+        .padding(.bottom, 2)
     }
 }
 
@@ -683,9 +786,9 @@ struct ComputerChoiceCard: View {
     let computer: PairedBeetCodeComputer
     let isActive: Bool
     let isConnected: Bool
+    var isLast: Bool = false
     let onSelect: () -> Void
     let onRemove: () -> Void
-    @Environment(\.remoteAppearance) private var appearance
     @State private var showRemove = false
 
     var body: some View {
@@ -694,47 +797,46 @@ struct ComputerChoiceCard: View {
                 HStack(spacing: 13) {
                     Image(systemName: "macmini")
                         .accessibilityHidden(true)
-                        .font(.title3.weight(.semibold))
+                        .font(.subheadline.weight(.semibold))
                         .foregroundStyle(isActive ? Color.white : BeetTheme.accentBright)
-                        .frame(width: 44, height: 44)
-                        .background(isActive ? BeetTheme.accent : BeetTheme.surfaceStrong(appearance),
-                                    in: RoundedRectangle(cornerRadius: RemoteInstrument.controlRadius))
-                    VStack(alignment: .leading, spacing: 4) {
+                        .frame(width: 40, height: 40)
+                        .background(isActive ? BeetTheme.accent : RemoteInstrument.recess,
+                                    in: RoundedRectangle(cornerRadius: 11, style: .continuous))
+                    VStack(alignment: .leading, spacing: 3) {
                         Text(computer.name)
-                            .font(.headline)
+                            .font(.subheadline.weight(.semibold))
                             .lineLimit(1)
                         Text(computer.baseURL.host ?? computer.baseURL.absoluteString)
-                            .font(.caption)
-                            .foregroundStyle(BeetTheme.secondaryText(appearance))
+                            .font(.caption.monospaced())
+                            .foregroundStyle(RemoteInstrument.secondaryInk)
                             .lineLimit(1)
                     }
                     Spacer(minLength: 8)
                     if isConnected {
-                        Label("Connected", systemImage: "checkmark.circle.fill")
-                            .labelStyle(.iconOnly)
-                            .foregroundStyle(BeetTheme.accentBright)
+                        RemoteSignal(color: RemoteInstrument.green, isActive: true)
                     } else {
                         Image(systemName: "chevron.right")
-                            .font(.caption.weight(.bold))
-                            .foregroundStyle(BeetTheme.secondaryText(appearance))
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(RemoteInstrument.secondaryInk)
                             .accessibilityHidden(true)
                     }
                 }
             }
             .buttonStyle(RemotePressButtonStyle())
+
             Menu {
                 Button("Remove computer", systemImage: "trash", role: .destructive) { showRemove = true }
             } label: {
                 Image(systemName: "ellipsis")
                     .frame(width: 44, height: 44)
             }
-            .foregroundStyle(BeetTheme.secondaryText(appearance))
+            .foregroundStyle(RemoteInstrument.secondaryInk)
             .accessibilityLabel("Options for \(computer.name)")
         }
         .padding(.vertical, 12)
-        .padding(.horizontal, 4)
-        .background(isActive ? RemoteInstrument.recess : Color.clear)
-        .overlay(alignment: .bottom) { VampHairline() }
+        .padding(.horizontal, 12)
+        .background(isActive ? RemoteInstrument.recess.opacity(0.5) : Color.clear)
+        .overlay(alignment: .bottom) { if !isLast { VampHairline().padding(.horizontal, 12) } }
         .confirmationDialog(
             "Remove \(computer.name)?",
             isPresented: $showRemove,

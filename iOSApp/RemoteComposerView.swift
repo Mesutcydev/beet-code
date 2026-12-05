@@ -2,84 +2,8 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 
-/// Composer-local hardware materials. The deck is one machined object rather
-/// than a stack of unrelated rounded controls.
-private enum VampComposerChassis {
-    static let top = RemoteInstrument.adaptive(0xFBF9FB, 0x333333)
-    static let bottom = RemoteInstrument.adaptive(0xE8E5EA, 0x272727)
-    static let recess = RemoteInstrument.adaptive(0xFFFFFF, 0x202020)
-    static let recessEdge = RemoteInstrument.adaptive(0xB5AFB8, 0x0D0D0D)
-    static let recessLight = RemoteInstrument.adaptive(0xFFFFFF, 0x454545)
-    static let seamDark = RemoteInstrument.adaptive(0xA39DA6, 0x111111)
-    static let seamLight = RemoteInstrument.adaptive(0xFFFFFF, 0x484848)
-    static let insert = RemoteInstrument.adaptive(0x232226, 0x0C0C0C)
-
-    static var face: LinearGradient {
-        LinearGradient(colors: [top, bottom], startPoint: .top, endPoint: .bottom)
-    }
-}
-
-private struct VampComposerSeam: View {
-    let axis: Axis
-
-    var body: some View {
-        if axis == .horizontal {
-            VStack(spacing: 0) {
-                Rectangle().fill(VampComposerChassis.seamDark)
-                Rectangle().fill(VampComposerChassis.seamLight)
-            }
-            .frame(height: 1.5)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        } else {
-            HStack(spacing: 0) {
-                Rectangle().fill(VampComposerChassis.seamDark)
-                Rectangle().fill(VampComposerChassis.seamLight)
-            }
-            .frame(width: 1.5)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
-        }
-    }
-}
-
-private struct VampComposerLED: View {
-    let color: Color
-    let isActive: Bool
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @Environment(\.scenePhase) private var scenePhase
-    @State private var breathing = false
-
-    private var animates: Bool { isActive && !reduceMotion && scenePhase == .active }
-
-    var body: some View {
-        Circle()
-            .fill(color)
-            .frame(width: 5.5, height: 5.5)
-            .opacity(animates && breathing ? 0.58 : 1)
-            .onAppear { breathing = animates }
-            .onChange(of: animates) { _, active in breathing = active }
-            .animation(animates ? .easeInOut(duration: 1.05).repeatForever(autoreverses: true) : nil,
-                       value: breathing)
-            .accessibilityHidden(true)
-    }
-}
-
-private struct VampComposerBayStyle: ButtonStyle {
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-
-    func makeBody(configuration: Configuration) -> some View {
-        configuration.label
-            .background(configuration.isPressed ? RemoteInstrument.seam.opacity(0.22) : Color.clear)
-            .offset(y: configuration.isPressed && !reduceMotion ? 1 : 0)
-            .opacity(configuration.isPressed ? 0.78 : 1)
-            .animation(reduceMotion ? nil : .easeOut(duration: configuration.isPressed ? 0.08 : 0.14),
-                       value: configuration.isPressed)
-    }
-}
-
-/// A compact restoration of Vamp's original docked instrument composer. The
-/// editor grows intrinsically while the segmented control deck remains fixed.
+/// Field Unit composer: a screwed chassis holding a sunk text well, a key bay
+/// (attach, model, tools, send) and an LED bank that says what the Mac is doing.
 struct RemoteComposer: View {
     @Binding var draft: String
     let isRunning: Bool
@@ -97,7 +21,9 @@ struct RemoteComposer: View {
     var hasImages = false
     var onAddPhotos: (() -> Void)? = nil
     var onAddImageFiles: (() -> Void)? = nil
+    var phase: String? = nil
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var showTools = false
     @State private var showCommandsFallback = false
     @State private var keyboardVisible = false
@@ -105,48 +31,73 @@ struct RemoteComposer: View {
 
     private var hasDraft: Bool { hasImages || !draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var unavailable: Bool { !isReachable || isSending || (!isRunning && !hasDraft) }
+    private var isStopMode: Bool { isRunning && !hasDraft && isReachable && !isSending }
     private var primaryLabel: String { isRunning ? (hasDraft ? "Queue follow-up" : "Stop the agent") : "Send" }
-    private var primarySymbol: String { isRunning ? (hasDraft ? "text.badge.plus" : "stop.fill") : "arrow.up" }
     private var placeholder: String {
-        if !isReachable { return "Draft while reconnecting…" }
-        return isRunning ? "Queue a follow-up or steer…" : "Message Vamp…"
+        if !isReachable { return "Draft while reconnecting" }
+        return isRunning ? "Add a follow-up" : "Message Vamp"
     }
+    private var wordCount: Int { draft.split(whereSeparator: { $0.isWhitespace }).count }
 
     var body: some View {
-        VStack(spacing: 0) {
+        VStack(spacing: 8) {
             RemoteComposerEditor(draft: $draft, placeholder: placeholder, focused: $focused)
-            VampComposerSeam(axis: .horizontal)
+                .remoteRecess(focused: focused, radius: 10)
+                .overlay {
+                    if hasError {
+                        RoundedRectangle(cornerRadius: 10, style: .continuous)
+                            .strokeBorder(RemoteInstrument.danger, lineWidth: 1.5)
+                            .allowsHitTesting(false)
+                    }
+                }
+
             RemoteComposerDeck(
-                modelName: modelName, modeName: modeName,
+                modelName: modelName,
+                modeName: modeName,
                 modelEnabled: onSelectModel != nil && !isRunning && isReachable,
                 shareEnabled: onShare != nil && isReachable,
-                primaryLabel: primaryLabel, primarySymbol: primarySymbol,
-                unavailable: unavailable, isSending: isSending,
-                showsSteer: isRunning && hasDraft && !hasImages, steerEnabled: isReachable && !isSending,
-                onModel: { onSelectModel?() }, onShare: { onShare?() },
-                onTools: { showTools = true }, onPrimary: primaryAction,
+                primaryLabel: primaryLabel,
+                isRunning: isRunning,
+                phase: phase,
+                hasDraft: hasDraft,
+                isStopMode: isStopMode,
+                unavailable: unavailable,
+                isSending: isSending,
+                showsSteer: isRunning && hasDraft && !hasImages,
+                steerEnabled: isReachable && !isSending,
+                onModel: { onSelectModel?() },
+                onShare: { onShare?() },
+                onTools: { showTools = true },
+                onPrimary: primaryAction,
                 onSteer: { (onSteer ?? onSend)() },
-                onAddPhotos: onAddPhotos, onAddImageFiles: onAddImageFiles)
-            VampComposerSeam(axis: .horizontal)
-            RemoteComposerStatus(
-                title: statusTitle,
-                modeName: modeName,
-                color: statusColor,
-                isActive: isReachable && (isRunning || isSending),
-                hasError: hasError)
+                onAddPhotos: onAddPhotos,
+                onAddImageFiles: onAddImageFiles)
+
+            ledBank
         }
+        .padding(10)
         .background {
-            UnevenRoundedRectangle(topLeadingRadius: 8, bottomLeadingRadius: 0,
-                                   bottomTrailingRadius: 0, topTrailingRadius: 8)
-                .fill(VampComposerChassis.face)
-                .ignoresSafeArea(.container, edges: keyboardVisible ? [] : .bottom)
+            let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+            shape.fill(RemoteInstrument.keyBottomShadow)
+                .offset(y: 1)
+                .overlay {
+                    shape.fill(RemoteInstrument.chassis)
+                        .overlay { shape.strokeBorder(RemoteInstrument.chassisEdge, lineWidth: 1) }
+                }
+                .overlay { FieldScrews(inset: 5) }
         }
-        .overlay(alignment: .top) {
-            Rectangle().fill(VampComposerChassis.recessLight.opacity(0.8)).frame(height: 0.75)
-                .allowsHitTesting(false)
-        }
+        .padding(.horizontal, 10)
+        .padding(.top, 8)
+        .padding(.bottom, keyboardVisible ? 6 : 8)
         .frame(maxWidth: RemoteInstrument.composerWidth)
         .frame(maxWidth: .infinity)
+        .background {
+            RemoteInstrument.canvas
+                .ignoresSafeArea(.container, edges: keyboardVisible ? [] : .bottom)
+                .allowsHitTesting(false)
+        }
+        .animation(reduceMotion ? nil : RemoteInstrument.motion, value: isRunning)
+        .animation(reduceMotion ? nil : RemoteInstrument.snappy, value: hasDraft)
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in keyboardVisible = true }
         .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillHideNotification)) { _ in keyboardVisible = false }
         .sheet(isPresented: $showTools) {
@@ -169,6 +120,38 @@ struct RemoteComposer: View {
         }
     }
 
+    /// Small printed status lights under the keys. Colour is never the only signal.
+    private var ledBank: some View {
+        let status: (String, Color) = {
+            if hasError { return ("Error", RemoteInstrument.danger) }
+            if !isReachable { return ("Offline", RemoteInstrument.ledOff) }
+            if isSending { return ("Sending", RemoteInstrument.signal) }
+            if isRunning { return ("Running", RemoteInstrument.signal) }
+            return ("Ready", RemoteInstrument.led)
+        }()
+        return HStack(spacing: 10) {
+            bankLight(status.0, color: status.1, lit: isReachable || hasError)
+            bankLight("Mac", color: RemoteInstrument.led, lit: isReachable)
+            if hasImages { bankLight("Image", color: RemoteInstrument.signal, lit: true) }
+            Spacer(minLength: 6)
+            Text(wordCount > 0 ? "\(wordCount) \(wordCount == 1 ? "WORD" : "WORDS")" : (modeName ?? "").uppercased())
+                .contentTransition(.numericText())
+        }
+        .font(.system(size: 9, weight: .medium, design: .monospaced))
+        .tracking(0.7)
+        .foregroundStyle(RemoteInstrument.secondaryInk)
+        .padding(.horizontal, 4)
+        .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+        .accessibilityElement(children: .combine)
+    }
+
+    private func bankLight(_ title: String, color: Color, lit: Bool) -> some View {
+        HStack(spacing: 4) {
+            FieldLED(color: color, lit: lit, size: 5)
+            Text(title.uppercased())
+        }
+    }
+
     private func choose(_ command: RemoteComposerCommand) {
         draft = command.prompt
         Task { @MainActor in
@@ -177,57 +160,12 @@ struct RemoteComposer: View {
         }
     }
 
-    private var statusTitle: String {
-        if hasError { return "ERROR" }
-        if !isReachable { return "OFFLINE" }
-        if isSending { return "SENDING" }
-        if isRunning { return "ACTIVE" }
-        return "READY"
-    }
-
-    private var statusColor: Color {
-        if hasError { return RemoteInstrument.danger }
-        if !isReachable { return RemoteInstrument.secondaryInk }
-        if isRunning || isSending { return RemoteInstrument.orange }
-        return RemoteInstrument.green
-    }
-
     private func primaryAction() {
         guard !unavailable else { return }
-        UIImpactFeedbackGenerator(style: .light).impactOccurred()
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
         if isRunning, hasDraft { (onQueue ?? onSend)() }
         else if isRunning { onStop() }
         else { onSend() }
-    }
-
-}
-
-private struct RemoteComposerStatus: View {
-    let title: String
-    let modeName: String?
-    let color: Color
-    let isActive: Bool
-    let hasError: Bool
-
-    var body: some View {
-        HStack(spacing: 7) {
-            VampComposerLED(color: color, isActive: isActive)
-            Text(title)
-                .foregroundStyle(hasError ? RemoteInstrument.danger : RemoteInstrument.secondaryInk)
-            if let modeName, !modeName.isEmpty {
-                Text("·")
-                Text(modeName.uppercased())
-            }
-            Spacer(minLength: 0)
-            Text("VAMP / REMOTE")
-                .foregroundStyle(RemoteInstrument.secondaryInk.opacity(0.72))
-        }
-        .font(.caption2.monospaced().weight(.semibold))
-        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-        .tracking(0.5)
-        .padding(.horizontal, 11)
-        .frame(maxWidth: .infinity, minHeight: 20)
-        .accessibilityElement(children: .combine)
     }
 }
 
@@ -252,15 +190,10 @@ private struct RemoteComposerEditor: View {
             .fixedSize(horizontal: false, vertical: true)
             .focused(focused)
             .foregroundStyle(RemoteInstrument.ink)
-            .tint(RemoteInstrument.ink)
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .frame(maxWidth: .infinity, minHeight: 42, alignment: .leading)
-            // ponytail: SwiftUI truncates a `prompt` to one line on a
-            // vertical-axis field, so at accessibility sizes this read
-            // "Queue a follow-u…". An overlay scales to fit instead. Held to
-            // one line on purpose: the empty field is one line tall and the
-            // canonical composer capture measures that geometry.
+            .tint(RemoteInstrument.signal)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 12)
+            .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
             .overlay(alignment: .leading) {
                 if draft.isEmpty {
                     Text(placeholder)
@@ -268,35 +201,38 @@ private struct RemoteComposerEditor: View {
                         .foregroundStyle(RemoteInstrument.secondaryInk)
                         .lineLimit(1)
                         .minimumScaleFactor(0.6)
-                        .padding(.horizontal, 12)
+                        .padding(.horizontal, 14)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
             }
-            .background(VampComposerChassis.recess, in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-            .overlay {
-                RoundedRectangle(cornerRadius: 6, style: .continuous)
-                    .strokeBorder(VampComposerChassis.recessEdge, lineWidth: focused.wrappedValue ? 1 : 0.75)
-                    .allowsHitTesting(false)
+            .contentShape(Rectangle())
+            .onTapGesture { focused.wrappedValue = true }
+    }
+}
+
+/// Round key with a lip, for the attach and send/stop keys.
+private struct FieldRoundKeyStyle: ButtonStyle {
+    var face: Color = RemoteInstrument.keyFace
+    var lip: Color = RemoteInstrument.keyBottomShadow
+    var rim: Color? = RemoteInstrument.keySeam
+    @Environment(\.isEnabled) private var isEnabled
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        let down = configuration.isPressed && isEnabled && !reduceMotion
+        configuration.label
+            .offset(y: down ? 1.5 : 0)
+            .background {
+                Circle().fill(lip).offset(y: 2)
+                    .overlay {
+                        Circle().fill(face)
+                            .overlay { if let rim { Circle().strokeBorder(rim, lineWidth: 1) } }
+                            .offset(y: down ? 1.5 : 0)
+                    }
             }
-            .overlay(alignment: .top) {
-                Rectangle()
-                    .fill(VampComposerChassis.recessLight.opacity(focused.wrappedValue ? 0.72 : 0.42))
-                    .frame(height: 0.75)
-                    .padding(.horizontal, 7)
-                    .allowsHitTesting(false)
-            }
-            .overlay(alignment: .leading) {
-                Rectangle()
-                    .fill(RemoteInstrument.orange)
-                    .frame(width: 2, height: 21)
-                    .padding(.leading, 1)
-                    .opacity(focused.wrappedValue ? 1 : 0)
-                    .allowsHitTesting(false)
-            }
-            .padding(.horizontal, 6)
-            .padding(.top, 7)
-            .padding(.bottom, 6)
+            .opacity(isEnabled ? 1 : 0.35)
+            .animation(reduceMotion ? nil : RemoteInstrument.snappy, value: configuration.isPressed)
     }
 }
 
@@ -306,7 +242,10 @@ private struct RemoteComposerDeck: View {
     let modelEnabled: Bool
     let shareEnabled: Bool
     let primaryLabel: String
-    let primarySymbol: String
+    let isRunning: Bool
+    let phase: String?
+    let hasDraft: Bool
+    let isStopMode: Bool
     let unavailable: Bool
     let isSending: Bool
     let showsSteer: Bool
@@ -316,8 +255,12 @@ private struct RemoteComposerDeck: View {
     let onTools: () -> Void
     let onPrimary: () -> Void
     let onSteer: () -> Void
+    var onAddPhotos: (() -> Void)? = nil
+    var onAddImageFiles: (() -> Void)? = nil
+
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     @Environment(\.verticalSizeClass) private var verticalSizeClass
+
     private var stacksControls: Bool { dynamicTypeSize.isAccessibilitySize && verticalSizeClass != .compact }
 
     private var modelTitle: String {
@@ -328,101 +271,133 @@ private struct RemoteComposerDeck: View {
         return modelName
     }
 
-    var onAddPhotos: (() -> Void)? = nil
-    var onAddImageFiles: (() -> Void)? = nil
-
     var body: some View {
         let layout = stacksControls
-            ? AnyLayout(VStackLayout(spacing: 0))
-            : AnyLayout(HStackLayout(spacing: 0))
+            ? AnyLayout(VStackLayout(spacing: 8))
+            : AnyLayout(HStackLayout(spacing: 6))
+
         layout {
-            if !stacksControls {
-                share.frame(width: 50)
-                VampComposerSeam(axis: .vertical)
+            HStack(spacing: 6) {
+                share
+                if isRunning { runReadout } else { modelKey }
             }
-            Button(action: onModel) {
-                HStack(spacing: 6) {
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text("MODEL")
-                            .font(.system(size: 8, weight: .medium, design: .monospaced))
-                            .tracking(1.25)
-                            .foregroundStyle(RemoteInstrument.secondaryInk)
-                        Text(modelTitle)
-                            .font(.subheadline.weight(.medium))
-                            .lineLimit(dynamicTypeSize.isAccessibilitySize ? 2 : 1)
-                            .truncationMode(.tail)
-                    }
-                    Spacer(minLength: 0)
-                    Image(systemName: "chevron.down").font(.caption2.weight(.semibold))
-                        .foregroundStyle(RemoteInstrument.secondaryInk)
-                }
-                .padding(.horizontal, 11)
-                .frame(maxWidth: .infinity, minHeight: 48, alignment: .leading)
-                .contentShape(Rectangle())
+            .frame(maxWidth: .infinity, alignment: .leading)
+
+            HStack(spacing: 6) {
+                if showsSteer { steerKey } else { toolsKey }
+                primaryButton
             }
-            .buttonStyle(VampComposerBayStyle())
-            .disabled(!modelEnabled)
-            .accessibilityLabel("Model, \(modelName ?? "not selected")")
-            .accessibilityValue(modeName ?? "")
-            .accessibilityIdentifier("remote.composer.model")
-            if !stacksControls { VampComposerSeam(axis: .vertical) }
-            HStack(spacing: 0) {
-                if stacksControls {
-                    share
-                    VampComposerSeam(axis: .vertical)
-                }
-                Button(action: onTools) {
-                    Image(systemName: "circle.grid.2x2.fill")
-                        .font(.system(size: 20))
-                        .frame(maxWidth: .infinity, minHeight: 48)
-                        .overlay(alignment: .topTrailing) {
-                            Circle().fill(RemoteInstrument.orange)
-                                .frame(width: 4, height: 4)
-                                .padding(11)
-                        }
-                }
-                .buttonStyle(VampComposerBayStyle())
-                .frame(width: stacksControls ? nil : 52)
-                .accessibilityLabel("Tools and context")
-                if showsSteer {
-                    VampComposerSeam(axis: .vertical)
-                    Button(action: onSteer) {
-                        VStack(spacing: 2) {
-                            Text("STEER")
-                                .font(.system(size: 9, weight: .semibold, design: .monospaced))
-                                .tracking(0.9)
-                            Rectangle().fill(RemoteInstrument.orange).frame(width: 13, height: 2)
-                        }
-                        .padding(.horizontal, 8)
-                        .frame(minWidth: 58, minHeight: 48)
-                    }
-                    .buttonStyle(VampComposerBayStyle())
-                    .disabled(!steerEnabled)
-                    .accessibilityLabel("Steer")
-                    .accessibilityHint("Redirects the current task instead of waiting")
-                }
-                VampComposerSeam(axis: .vertical)
-                Button(action: onPrimary) {
-                    ZStack {
-                        if isSending { ProgressView().tint(.white) }
-                        else { Image(systemName: primarySymbol).font(.system(size: 18, weight: .semibold)) }
-                    }
-                    .foregroundStyle(unavailable ? RemoteInstrument.secondaryInk : Color.white)
-                    .frame(width: stacksControls ? nil : 54, height: 36)
-                    .frame(maxWidth: stacksControls ? .infinity : nil, minHeight: 48)
-                    .background(unavailable ? VampComposerChassis.recess : VampComposerChassis.insert,
-                                in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                    .padding(.horizontal, 6)
-                }
-                .buttonStyle(VampComposerBayStyle())
-                .disabled(unavailable)
-                .keyboardShortcut(.return, modifiers: .command)
-                .accessibilityLabel(isSending ? "Sending" : primaryLabel)
-                .accessibilityIdentifier("remote.composer.primary")
-            }
-            .frame(minHeight: 48)
         }
-        .frame(height: stacksControls ? 96 : 48)
+    }
+
+    private var modelKey: some View {
+        Button(action: onModel) {
+            HStack(spacing: 8) {
+                Circle().fill(RemoteInstrument.ink).frame(width: 8, height: 8)
+                VStack(alignment: .leading, spacing: 0) {
+                    Text("MODEL")
+                        .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                        .tracking(1)
+                        .foregroundStyle(RemoteInstrument.secondaryInk)
+                    Text(modelTitle)
+                        .font(.subheadline.weight(.medium))
+                        .lineLimit(1)
+                        .truncationMode(.tail)
+                }
+                Spacer(minLength: 2)
+                Image(systemName: "chevron.down")
+                    .font(.system(size: 10, weight: .bold))
+            }
+            .padding(.horizontal, 10)
+            .frame(maxWidth: .infinity, minHeight: 44)
+        }
+        .buttonStyle(RemoteKeyButtonStyle(radius: 10))
+        .disabled(!modelEnabled)
+        .accessibilityLabel("Model, \(modelName ?? "not selected")")
+        .accessibilityValue(modeName ?? "")
+        .accessibilityIdentifier("remote.composer.model")
+    }
+
+    /// While a run is going the model can't change, so its key becomes a readout.
+    private var runReadout: some View {
+        HStack(spacing: 8) {
+            Text((phase ?? "Running").uppercased())
+                .font(.system(size: 9, weight: .medium, design: .monospaced))
+                .tracking(0.8)
+                .foregroundStyle(RemoteInstrument.secondaryInk)
+                .lineLimit(1)
+                .layoutPriority(1)
+            FieldScanner(segments: 7, height: 8, off: RemoteInstrument.track)
+        }
+        .padding(.horizontal, 10)
+        .frame(maxWidth: .infinity, minHeight: 44)
+        .modifier(RemoteKeySurface(radius: 10))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("Running, \(phase ?? "working")")
+    }
+
+    private var toolsKey: some View {
+        Button(action: onTools) {
+            HStack(spacing: 5) {
+                Grid(horizontalSpacing: 4, verticalSpacing: 4) {
+                    GridRow { dot; dot }
+                    GridRow { dot; dot }
+                }
+                Circle().fill(RemoteInstrument.signal).frame(width: 5, height: 5)
+            }
+            .frame(width: 56, height: 44)
+        }
+        .buttonStyle(RemoteKeyButtonStyle(radius: 10))
+        .accessibilityLabel("Tools and context")
+    }
+
+    private var dot: some View { Circle().fill(RemoteInstrument.ink).frame(width: 5, height: 5) }
+
+    private var steerKey: some View {
+        Button(action: onSteer) {
+            VStack(spacing: 1) {
+                Image(systemName: "arrow.turn.down.right").font(.system(size: 12, weight: .bold))
+                Text("STEER")
+                    .font(.system(size: 8.5, weight: .medium, design: .monospaced))
+                    .tracking(0.8)
+            }
+            .frame(width: 56, height: 44)
+            .overlay {
+                RoundedRectangle(cornerRadius: 10, style: .continuous)
+                    .strokeBorder(RemoteInstrument.signal, lineWidth: 1.5)
+            }
+        }
+        .buttonStyle(RemoteKeyButtonStyle(radius: 10))
+        .disabled(!steerEnabled)
+        .transition(.opacity)
+        .accessibilityLabel("Steer")
+        .accessibilityHint("Redirects the current task instead of waiting")
+    }
+
+    private var primaryButton: some View {
+        Button(action: onPrimary) {
+            Group {
+                if isSending {
+                    ProgressView().controlSize(.small).tint(RemoteInstrument.plateInk)
+                } else if isStopMode {
+                    RoundedRectangle(cornerRadius: 2).fill(RemoteInstrument.signalInk).frame(width: 14, height: 14)
+                } else {
+                    Image(systemName: isRunning ? "text.badge.plus" : "arrow.up")
+                        .font(.system(size: 17, weight: .bold))
+                        .foregroundStyle(RemoteInstrument.plateInk)
+                        .contentTransition(.symbolEffect(.replace))
+                }
+            }
+            .frame(width: 48, height: 48)
+        }
+        .buttonStyle(FieldRoundKeyStyle(
+            face: isStopMode ? RemoteInstrument.signal : RemoteInstrument.plate,
+            lip: isStopMode ? RemoteInstrument.signalLip : RemoteInstrument.plateLip,
+            rim: nil))
+        .disabled(unavailable)
+        .keyboardShortcut(.return, modifiers: .command)
+        .accessibilityLabel(isSending ? "Sending" : primaryLabel)
+        .accessibilityIdentifier("remote.composer.primary")
     }
 
     @ViewBuilder
@@ -434,13 +409,13 @@ private struct RemoteComposerDeck: View {
                 Divider()
                 Button("Share with Mac", systemImage: "square.and.arrow.up", action: onShare)
             } label: { shareLabel }
-            .buttonStyle(VampComposerBayStyle())
+            .buttonStyle(FieldRoundKeyStyle())
             .disabled(!shareEnabled)
             .accessibilityLabel("Add image or share with Mac")
             .accessibilityIdentifier("remote.composer.share")
         } else {
             Button(action: onShare) { shareLabel }
-                .buttonStyle(VampComposerBayStyle())
+                .buttonStyle(FieldRoundKeyStyle())
                 .disabled(!shareEnabled)
                 .accessibilityLabel("Share clipboard or files with Mac")
                 .accessibilityIdentifier("remote.composer.share")
@@ -449,11 +424,10 @@ private struct RemoteComposerDeck: View {
 
     private var shareLabel: some View {
         Image(systemName: "plus")
-            .font(.system(size: 19, weight: .medium))
-            .frame(maxWidth: .infinity, minHeight: 48)
-            .contentShape(Rectangle())
+            .font(.system(size: 16, weight: .semibold))
+            .foregroundStyle(RemoteInstrument.ink)
+            .frame(width: 44, height: 44)
     }
-
 }
 
 struct RemoteComposerCommand: Identifiable {
@@ -500,69 +474,72 @@ struct RemoteApprovalSummary: View {
     }
 }
 
+/// Approval, plan and question module docked above the composer.
 struct PendingInteractionView: View {
     let pending: RemotePendingInteraction
     var isResolving = false
     let onResolve: (String) -> Void
-    @Environment(\.remoteAppearance) private var appearance
     @State private var answer = ""
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 13) {
-            HStack(spacing: 10) {
-                Image(systemName: symbol)
-                    .font(.caption.weight(.semibold))
-                    .foregroundStyle(RemoteInstrument.orange)
-                    .frame(width: 28, height: 28)
-                    .background(RemoteInstrument.recess, in: RoundedRectangle(cornerRadius: 6))
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(title).font(.subheadline.weight(.semibold))
-                    if let toolName = pending.toolName, !toolName.isEmpty {
-                        Text(toolName).font(.caption.monospaced())
-                            .foregroundStyle(BeetTheme.secondaryText(appearance))
-                    }
+        VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                FieldLED(color: RemoteInstrument.signal, size: 7)
+                FieldPrint(text: kindLabel, color: RemoteInstrument.ink)
+                Spacer(minLength: 8)
+                if let toolName = pending.toolName, !toolName.isEmpty {
+                    FieldPrint(text: toolName.replacingOccurrences(of: "_", with: " "))
                 }
-                Spacer()
-                Text(pending.kind == "approval" ? "REVIEW" : "INPUT")
-                    .font(.caption2.monospaced().weight(.bold))
-                    .foregroundStyle(BeetTheme.accentBright)
             }
+            .accessibilityElement(children: .combine)
+            .accessibilityLabel("\(title)\(pending.toolName.map { ", \($0)" } ?? "")")
+            .accessibilityAddTraits(.isHeader)
 
             RemoteApprovalSummary(text: pending.summary ?? pending.content ?? "Vamp Assistant needs your input.")
 
-            // The change itself, not a description of it.
             if let preview = pending.preview {
                 RemoteApprovalPreviewView(preview: preview)
             }
 
             if isResolving {
                 HStack(spacing: 10) {
-                    ProgressView()
-                        .controlSize(.small)
-                        .tint(BeetTheme.accentBright)
-                    Text("Continuing…")
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(BeetTheme.secondaryText(appearance))
-                    Spacer(minLength: 0)
+                    FieldPrint(text: "Continuing…", color: RemoteInstrument.ink)
+                    FieldScanner(segments: 7, height: 6, off: RemoteInstrument.track)
                 }
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                .accessibilityElement(children: .ignore)
                 .accessibilityLabel("Continuing")
             } else if pending.kind == "question" {
                 if let options = pending.options, !options.isEmpty {
-                    VStack(spacing: 8) {
+                    VStack(spacing: 6) {
                         ForEach(options, id: \.self) { option in
-                            Button(option) { onResolve(option) }
-                                .buttonStyle(RemotePrimaryButtonStyle())
-                                .frame(maxWidth: .infinity)
+                            Button { onResolve(option) } label: {
+                                Text(option)
+                                    .font(.subheadline.weight(.medium))
+                                    .padding(.horizontal, 14)
+                                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                            }
+                            .buttonStyle(RemoteKeyButtonStyle(radius: 10))
                         }
                     }
                 }
-                TextField("Your answer", text: $answer, prompt: Text("Your answer").foregroundStyle(RemoteInstrument.secondaryInk))
-                    .padding(11)
-                    .remoteRecess()
-                Button("Send answer") { onResolve(answer) }
-                    .buttonStyle(RemotePrimaryButtonStyle())
+                HStack(spacing: 6) {
+                    TextField("Your answer", text: $answer, prompt: Text("Your answer").foregroundStyle(RemoteInstrument.secondaryInk))
+                        .padding(.horizontal, 12)
+                        .frame(minHeight: 46)
+                        .remoteRecess(radius: 10)
+                    Button { onResolve(answer) } label: {
+                        Text("SEND")
+                            .font(.system(.caption, design: .monospaced).weight(.medium))
+                            .tracking(1)
+                            .padding(.horizontal, 14)
+                            .frame(minHeight: 46)
+                    }
+                    .buttonStyle(RemoteKeyButtonStyle(isSelected: true, radius: 10))
                     .disabled(answer.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("Send answer")
+                }
             } else {
                 let layout = dynamicTypeSize.isAccessibilitySize
                     ? AnyLayout(VStackLayout(spacing: 8))
@@ -570,38 +547,61 @@ struct PendingInteractionView: View {
                 layout { actionButtons }
             }
         }
-        .padding(14)
-        .remoteFaceplate()
+        .padding(12)
+        .remoteFaceplate(radius: 12)
         .padding(.horizontal, 12)
         .padding(.bottom, 8)
         .animation(nil, value: isResolving)
     }
 
     @ViewBuilder private var actionButtons: some View {
-        Button(pending.kind == "plan" ? "Approve plan" : "Allow once") {
+        Button {
+            UIImpactFeedbackGenerator(style: .medium).impactOccurred()
             onResolve("approve")
+        } label: {
+            Text(pending.kind == "plan" ? "APPROVE PLAN" : "ALLOW ONCE")
+                .font(.system(.caption, design: .monospaced).weight(.medium))
+                .tracking(1)
+                .frame(maxWidth: .infinity, minHeight: 46)
         }
-        .buttonStyle(RemotePrimaryButtonStyle())
-        .tint(BeetTheme.accent)
-        .frame(maxWidth: .infinity)
+        .buttonStyle(RemoteKeyButtonStyle(prominent: true, radius: 10))
+        .accessibilityLabel(pending.kind == "plan" ? "Approve plan" : "Allow once")
         if pending.kind == "approval" {
-            Button("Decline", role: .destructive) { onResolve("decline") }
-                .buttonStyle(RemoteSecondaryButtonStyle())
-                .frame(maxWidth: .infinity)
+            Button {
+                UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                onResolve("decline")
+            } label: {
+                Text("DENY")
+                    .font(.system(.caption, design: .monospaced).weight(.medium))
+                    .tracking(1)
+                    .frame(maxWidth: dynamicTypeSize.isAccessibilitySize ? .infinity : 108, minHeight: 46)
+            }
+            .buttonStyle(RemoteKeyButtonStyle(isSelected: true, radius: 10))
+            .accessibilityLabel("Decline")
         }
     }
 
-    private var title: String { switch pending.kind { case "question": "Question"; case "plan": "Plan ready"; default: "Approval needed" } }
-    private var symbol: String { switch pending.kind { case "question": "questionmark.bubble"; case "plan": "list.bullet.clipboard"; default: "hand.raised.fill" } }
+    private var kindLabel: String {
+        switch pending.kind {
+        case "question": "Question"
+        case "plan": "Plan"
+        default: "Approval"
+        }
+    }
+
+    private var title: String {
+        switch pending.kind {
+        case "question": "Question"
+        case "plan": "Plan ready"
+        default: "Approval needed"
+        }
+    }
 }
 
 #if DEBUG
 #if os(iOS)
 import SwiftUI
 
-/// Deterministic composer fixture: exercises the exact production hosting
-/// path (backdrop, transcript, `safeAreaInset(edge: .bottom)`) so docking and
-/// keyboard avoidance can be verified without a live Mac session.
 struct RemoteComposerFixture: View {
     @State private var draft = ""
     @State private var state = "Ready"
@@ -612,17 +612,20 @@ struct RemoteComposerFixture: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment: .leading, spacing: 24) {
+                VStack(alignment: .leading, spacing: 20) {
                     HStack {
                         Picker("Preview state", selection: $state) {
                             ForEach(["Ready", "Running", "Offline", "Sending"], id: \.self) { Text($0) }
                         }
                         .accessibilityIdentifier("fixture.state")
                         Spacer()
-                        Text(lastAction).font(.caption).accessibilityIdentifier("fixture.lastAction")
+                        Text(lastAction)
+                            .font(.caption.monospaced())
+                            .foregroundStyle(RemoteInstrument.secondaryInk)
+                            .accessibilityIdentifier("fixture.lastAction")
                     }
                     RemoteTranscriptTurn(speaker: "You", text: "Make the workspace feel calmer and more precise.")
-                    RemoteTranscriptTurn(speaker: "Vamp", text: "Start with the essentials.\n\n**A little more room to think.**\nThe conversation stays open, with clear typography and controls that feel deliberate.\n\nThe composer grows only when your message needs it.")
+                    RemoteTranscriptTurn(speaker: "Vamp", text: "Start with the essentials.\n\n**A little more room to think.**\nThe conversation stays open, with crisp typography, tactile depth, and controls that respond instantly.\n\n```swift\nlet feel = Animation.spring(response: 0.24, dampingFraction: 0.86)\n```")
                     HStack(spacing: 8) {
                         Button {} label: {
                             Text("Press and hold").padding(.horizontal, 12).frame(minHeight: 44)
@@ -635,7 +638,7 @@ struct RemoteComposerFixture: View {
                     .frame(minHeight: 44)
                     .font(.subheadline)
                     if state == "Running" {
-                        RemoteTranscriptTurn(speaker: "Vamp", text: "Reviewing the layout and controls…", phase: "Working")
+                        RemoteTranscriptTurn(speaker: "Vamp", text: "Reviewing the layout and motion choreography…", phase: "Working")
                     }
                 }
                 .padding(16)
@@ -643,6 +646,7 @@ struct RemoteComposerFixture: View {
             .background(RemoteInstrument.reading)
             .navigationTitle("A quieter workspace")
             .navigationBarTitleDisplayMode(.inline)
+            .remoteNavigationChrome()
             .keyboardDismissToolbar()
             .safeAreaInset(edge: .bottom, spacing: 0) {
                 RemoteComposer(draft: $draft, isRunning: state == "Running",
@@ -669,15 +673,14 @@ struct RemoteComposerFixture: View {
 }
 #endif
 
-/// Local visual fixture; no network requests or session mutations.
 struct RemoteComposerDesignPreview: View {
     var body: some View { RemoteComposerFixture() }
 }
 
-#Preview("Silver composer") {
+#Preview("Alabaster composer") {
     RemoteComposerFixture().environment(\.remoteAppearance, .light).preferredColorScheme(.light)
 }
-#Preview("Graphite composer") {
+#Preview("Obsidian composer") {
     RemoteComposerFixture().environment(\.remoteAppearance, .dark).preferredColorScheme(.dark)
 }
 
@@ -695,7 +698,8 @@ struct RemoteComposerToolsSheet: View {
                 toolSection("System", commands: Array(RemoteComposerCommand.commands.suffix(1)))
                 Section {
                     Text("Choosing a command inserts a prompt into your draft. Review it before sending.")
-                        .font(.footnote).foregroundStyle(RemoteInstrument.secondaryInk)
+                        .font(.footnote)
+                        .foregroundStyle(RemoteInstrument.secondaryInk)
                 }
             }
             .navigationTitle("Tools & context")
@@ -706,27 +710,34 @@ struct RemoteComposerToolsSheet: View {
         .presentationDetents([.medium, .large])
         .presentationDragIndicator(.visible)
     }
+
     private func toolSection(_ title: String, commands: [RemoteComposerCommand]) -> some View {
         Section(title) {
             ForEach(commands) { command in
-                Button { onChoose(command) } label: {
+                Button {
+                    UIImpactFeedbackGenerator(style: .light).impactOccurred()
+                    onChoose(command)
+                } label: {
                     HStack(spacing: 12) {
                         Image(systemName: command.symbol)
-                            .font(.subheadline)
-                            .frame(width: 32, height: 32)
-                            .background(RemoteInstrument.recess, in: RoundedRectangle(cornerRadius: 6))
-                        VStack(alignment: .leading, spacing: 4) {
+                            .font(.subheadline.weight(.semibold))
+                            .foregroundStyle(BeetTheme.accentBright)
+                            .frame(width: 34, height: 34)
+                            .background(RemoteInstrument.recess, in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+                        VStack(alignment: .leading, spacing: 3) {
                             Text(command.title).font(.subheadline.weight(.semibold))
-                            Text(command.detail).font(.footnote).foregroundStyle(RemoteInstrument.secondaryInk)
+                            Text(command.detail).font(.caption).foregroundStyle(RemoteInstrument.secondaryInk)
                         }
                         Spacer(minLength: 0)
-                        Image(systemName: "chevron.right").font(.caption2).foregroundStyle(RemoteInstrument.secondaryInk)
+                        Image(systemName: "chevron.right")
+                            .font(.caption2.weight(.bold))
+                            .foregroundStyle(RemoteInstrument.secondaryInk)
                     }
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
                     .contentShape(Rectangle())
-                }.buttonStyle(RemotePressButtonStyle())
+                }
+                .buttonStyle(VampScalePressStyle(scale: 0.98))
             }
         }
     }
-
 }

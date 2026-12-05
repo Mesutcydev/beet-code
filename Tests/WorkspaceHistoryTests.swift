@@ -83,28 +83,39 @@ final class WorkspaceHistoryTests: XCTestCase {
         XCTAssertLessThan(section!.count, WorkspaceHistory.maxCharacters + 300)
     }
 
-    // MARK: Cache contract
+    // MARK: Summary index contract
 
-    func testCachedAllInvalidatesOnSaveAndDelete() {
-        XCTAssertEqual(store.cachedAll().count, 0)
+    func testSummariesFollowSaveAndDelete() {
+        XCTAssertEqual(store.summaries().count, 0)
         let first = record("one", path: "/p", source: .app, day: 1)
         let second = record("two", path: "/p", source: .app, day: 2)
         store.save(first)
         store.save(second)
-        XCTAssertEqual(store.cachedAll().count, 2)
+        XCTAssertEqual(store.summaries().count, 2)
         store.delete(first)
-        XCTAssertEqual(store.cachedAll().map(\.title), ["two"])
+        XCTAssertEqual(store.summaries().map(\.title), ["two"])
     }
 
-    func testCachedAllReusesSnapshotWithinTTL() throws {
-        _ = store.cachedAll()  // prime the cache (empty snapshot)
-        // A write that BYPASSES save() (no invalidation): invisible inside
-        // the TTL, visible once the budget expires.
+    func testSummaryCarriesMessageCountWithoutTranscript() {
+        var chat = record("chat", path: "/p", source: .app, day: 1, userAsked: "hello")
+        chat.messages.append(SessionMessage(role: .assistant, content: "hi", toolName: nil, timestamp: chat.updatedAt))
+        store.save(chat)
+        let summary = store.summaries().first { $0.id == chat.id }
+        XCTAssertEqual(summary?.messageCount, chat.messages.count)
+        XCTAssertEqual(summary?.workspacePath, "/p")
+    }
+
+    /// The index is kept current by save() and delete(). A write that bypasses
+    /// them is invisible until the index is invalidated, and no read ever
+    /// re-decrypts the library on a timer.
+    func testIndexIsNotRereadUntilInvalidated() throws {
+        XCTAssertEqual(store.summaries().count, 0)  // builds the index (empty)
         let manual = record("manual", path: "/p", source: .app, day: 1)
         let data = try JSONEncoder().encode(manual)
         try data.write(to: tempDir.appendingPathComponent("\(manual.id.uuidString).session"))
-        XCTAssertEqual(store.cachedAll(maxAge: 60).count, 0)
-        XCTAssertEqual(store.cachedAll(maxAge: 0).count, 1)
+        XCTAssertEqual(store.summaries().count, 0)
+        store.invalidateCache()
+        XCTAssertEqual(store.summaries().count, 1)
     }
 
     // MARK: Prompt plumbing
